@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "project/Drivers/DRV8235/DRV8235Math.hpp"
 
 using namespace project::DRV8235Math;
@@ -57,32 +59,44 @@ TEST(DRV8235Math, InitSequenceMatchesPython) {
 
 TEST(DRV8235Math, ThrottleScalesToSixVoltCoilLimit) {
     // Full throttle is 6.0 V of the chip's 42.67 V: trunc(0.1406 * 255) = 35
-    const Drive full = driveFromThrottle(1000);
+    const Drive full = driveFromThrottle(1.0F);
     EXPECT_EQ(full.vset, 35);
     EXPECT_EQ(full.bridge, BRIDGE_FORWARD);
 
-    const Drive half = driveFromThrottle(500);
+    const Drive half = driveFromThrottle(0.5F);
     EXPECT_EQ(half.vset, 17);
     EXPECT_EQ(half.bridge, BRIDGE_FORWARD);
 }
 
 TEST(DRV8235Math, NegativeThrottleDrivesReverseWithMagnitude) {
-    // Python set_throttle takes abs() here; set_throttle_raw forgot to, but
-    // nothing in flight calls set_throttle_raw.
-    const Drive drive = driveFromThrottle(-1000);
+    // The code is the magnitude; the bridge carries the sign
+    const Drive drive = driveFromThrottle(-1.0F);
     EXPECT_EQ(drive.vset, 35);
     EXPECT_EQ(drive.bridge, BRIDGE_REVERSE);
 }
 
 TEST(DRV8235Math, SmallOrZeroThrottleBrakes) {
-    EXPECT_EQ(driveFromThrottle(0).bridge, BRIDGE_BRAKE);
-    // 0.027 * 35.86 = 0.97, which truncates to 0, so Python brakes too
-    EXPECT_EQ(driveFromThrottle(27).bridge, BRIDGE_BRAKE);
-    EXPECT_EQ(driveFromThrottle(27).vset, 0);
+    EXPECT_EQ(driveFromThrottle(0.0F).bridge, BRIDGE_BRAKE);
+    // 0.027 * 35.86 = 0.97, which truncates to 0
+    EXPECT_EQ(driveFromThrottle(0.027F).bridge, BRIDGE_BRAKE);
+    EXPECT_EQ(driveFromThrottle(0.027F).vset, 0);
 }
 
 TEST(DRV8235Math, ThrottleClamps) {
-    EXPECT_EQ(driveFromThrottle(5000).vset, 35);
-    EXPECT_EQ(driveFromThrottle(-5000).vset, 35);
-    EXPECT_EQ(driveFromThrottle(-5000).bridge, BRIDGE_REVERSE);
+    EXPECT_EQ(driveFromThrottle(5.0F).vset, 35);
+    EXPECT_EQ(driveFromThrottle(-5.0F).vset, 35);
+    EXPECT_EQ(driveFromThrottle(-5.0F).bridge, BRIDGE_REVERSE);
+}
+
+TEST(DRV8235Math, FirstCodeStep) {
+    // 1 / 35.86 = 0.0279: just below brakes, just above drives code 1
+    EXPECT_EQ(driveFromThrottle(0.0278F).bridge, BRIDGE_BRAKE);
+    EXPECT_EQ(driveFromThrottle(0.0280F).vset, 1);
+    EXPECT_EQ(driveFromThrottle(-0.0280F).bridge, BRIDGE_REVERSE);
+}
+
+TEST(DRV8235Math, NanThrottleBrakes) {
+    const Drive drive = driveFromThrottle(std::numeric_limits<float>::quiet_NaN());
+    EXPECT_EQ(drive.vset, 0);
+    EXPECT_EQ(drive.bridge, BRIDGE_BRAKE);
 }

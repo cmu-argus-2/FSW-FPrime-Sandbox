@@ -36,6 +36,13 @@ class DRV8235Tester final : public DRV8235GTestBase {
     void testBusFailureAfterInitReinitializes();
     void testPollPublishesTelemetryAndFault();
     void testPollWithoutFaultEmitsNoFaultEvent();
+    void testSetThrottleWritesVoltageThenBridge();
+    void testSetThrottleReverseAndBrake();
+    void testSetThrottleInitializesFirst();
+    void testSetThrottleBusFailureReinitializes();
+    void testSetThrottleBeforeConfigureTouchesNoBus();
+    void testSetThrottleCommand();
+    void testSetThrottleCommandFails();
 
   private:
     // ----------------------------------------------------------------

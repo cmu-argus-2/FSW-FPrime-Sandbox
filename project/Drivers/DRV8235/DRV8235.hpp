@@ -24,7 +24,16 @@ class DRV8235 final : public DRV8235ComponentBase {
     };
 
     Drv::I2cStatus read_handler(FwIndexType portNum, project::PowerSample& sample) override;
+    Drv::I2cStatus setThrottle_handler(FwIndexType portNum, F32 value) override;
     void poll_handler(FwIndexType portNum, U32 context) override;
+    void SET_THROTTLE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, F32 value) override;
+
+    //! Set up the chip if needed. On failure the setup runs again next time.
+    Drv::I2cStatus ensureInitialized();
+
+    //! Set up the chip if needed, then write the target voltage and bridge
+    //! direction for `throttle`. Fills `drive` with what was written.
+    Drv::I2cStatus applyThrottle(F32 throttle, DRV8235Math::Drive& drive);
 
     //! Set up the chip if needed, then read and decode one sample. On I2C_OK
     //! fills both `codes` and `sample`; on failure leaves both untouched.

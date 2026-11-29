@@ -84,18 +84,28 @@ struct Drive {
     uint8_t bridge;
 };
 
-//! Python set_throttle(), which is what ADCS calls. Throttle is in
-//! thousandths (-1000..1000) and is scaled so full throttle is the coil's
-//! 6.0 V limit, not the chip's 42.67 V: vset = trunc(t * 6.0/42.67 * 255),
-//! which is t * 153/4267 in integers. Not used by EPS; here for ADCS.
-inline Drive driveFromThrottle(int32_t throttlePermille) {
-    if (throttlePermille > 1000) {
-        throttlePermille = 1000;
+// Full throttle is the coil's rated voltage, a fraction of the chip's range.
+constexpr float DRV_MAX_VOLT = 42.67F;
+constexpr float COIL_MAX_VOLT = 6.0F;
+constexpr float THROTTLE_MAX = COIL_MAX_VOLT / DRV_MAX_VOLT;
+
+//! Throttle (-1..1, clamped) to register values. The throttle is scaled to
+//! a fraction of the chip's range, clamped to the coil's limit, and
+//! truncated to a WSET_VSET code: trunc(t * 6.0 / 42.67 * 255), so full
+//! throttle is code 35. A throttle whose code truncates to 0, and NaN,
+//! brake the bridge.
+inline Drive driveFromThrottle(float throttle) {
+    if (!(throttle == throttle)) {  // NaN
+        return {0, BRIDGE_BRAKE};
     }
-    if (throttlePermille < -1000) {
-        throttlePermille = -1000;
+    float scaled = throttle * THROTTLE_MAX;
+    if (scaled > THROTTLE_MAX) {
+        scaled = THROTTLE_MAX;
     }
-    const int32_t vset = (throttlePermille * 153) / 4267;
+    if (scaled < -THROTTLE_MAX) {
+        scaled = -THROTTLE_MAX;
+    }
+    const int32_t vset = static_cast<int32_t>(scaled * 255.0F);  // truncates toward 0
     if (vset > 0) {
         return {static_cast<uint8_t>(vset), BRIDGE_FORWARD};
     }

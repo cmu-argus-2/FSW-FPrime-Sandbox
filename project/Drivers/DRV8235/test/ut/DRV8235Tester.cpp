@@ -210,6 +210,105 @@ void DRV8235Tester ::testPollWithoutFaultEmitsNoFaultEvent() {
     ASSERT_EVENTS_SIZE(0);
 }
 
+void DRV8235Tester ::testSetThrottleWritesVoltageThenBridge() {
+    this->configureAndInitialize();
+
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.5F) == Drv::I2cStatus::I2C_OK);
+
+    // WSET_VSET as a plain write, then CONFIG4 read-modify-write
+    ASSERT_EQ(m_writes.size(), 2U);
+    EXPECT_EQ(m_writes[0].reg, REG_CTRL1);
+    EXPECT_EQ(m_writes[0].value, 17);
+    EXPECT_EQ(m_writes[1].reg, CONFIG4);
+    ASSERT_from_busWriteRead_SIZE(1);
+    // Only the bridge bits change: I2C_BC and PMODE stay set
+    EXPECT_EQ(m_regs[CONFIG4], 0xFC | BRIDGE_FORWARD);
+
+    ASSERT_TLM_Throttle_SIZE(1);
+    ASSERT_TLM_Throttle(0, 0.5F);
+    ASSERT_EVENTS_SIZE(0);
+}
+
+void DRV8235Tester ::testSetThrottleReverseAndBrake() {
+    this->configureAndInitialize();
+
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, -2.0F) == Drv::I2cStatus::I2C_OK);
+    EXPECT_EQ(m_regs[REG_CTRL1], 35);
+    EXPECT_EQ(m_regs[CONFIG4] & BRIDGE_MASK, BRIDGE_REVERSE);
+
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.0F) == Drv::I2cStatus::I2C_OK);
+    EXPECT_EQ(m_regs[REG_CTRL1], 0);
+    EXPECT_EQ(m_regs[CONFIG4] & BRIDGE_MASK, BRIDGE_BRAKE);
+
+    // Telemetry shows the clamped value
+    ASSERT_TLM_Throttle_SIZE(2);
+    ASSERT_TLM_Throttle(0, -1.0F);
+    ASSERT_TLM_Throttle(1, 0.0F);
+}
+
+void DRV8235Tester ::testSetThrottleInitializesFirst() {
+    ASSERT_TRUE(this->component.configure(kAddress));
+
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 1.0F) == Drv::I2cStatus::I2C_OK);
+
+    // The ten setup writes, then the two throttle writes
+    ASSERT_EQ(m_writes.size(), 12U);
+    EXPECT_EQ(m_writes[10].reg, REG_CTRL1);
+    EXPECT_EQ(m_writes[10].value, 35);
+    EXPECT_EQ(m_writes[11].reg, CONFIG4);
+    EXPECT_EQ(m_regs[CONFIG4] & BRIDGE_MASK, BRIDGE_FORWARD);
+    ASSERT_EVENTS_Initialized_SIZE(1);
+}
+
+void DRV8235Tester ::testSetThrottleBusFailureReinitializes() {
+    this->configureAndInitialize();
+
+    m_busStatus = Drv::I2cStatus::I2C_ADDRESS_ERR;
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.5F) == Drv::I2cStatus::I2C_ADDRESS_ERR);
+    ASSERT_TLM_SIZE(0);
+    ASSERT_EVENTS_I2cError_SIZE(1);
+    ASSERT_EVENTS_I2cError(0, REG_CTRL1, Drv::I2cStatus::I2C_ADDRESS_ERR);
+
+    // The rail may have been cycled, so the next call sets the chip up again
+    this->clearHistory();
+    m_writes.clear();
+    m_busStatus = Drv::I2cStatus::I2C_OK;
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.5F) == Drv::I2cStatus::I2C_OK);
+    ASSERT_EQ(m_writes.size(), 12U);
+    ASSERT_EVENTS_Initialized_SIZE(1);
+}
+
+void DRV8235Tester ::testSetThrottleBeforeConfigureTouchesNoBus() {
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.5F) == Drv::I2cStatus::I2C_OPEN_ERR);
+    ASSERT_FROM_PORT_HISTORY_SIZE(0);
+    ASSERT_TLM_SIZE(0);
+}
+
+void DRV8235Tester ::testSetThrottleCommand() {
+    this->configureAndInitialize();
+
+    this->sendCmd_SET_THROTTLE(0, 7, -0.5F);
+
+    ASSERT_CMD_RESPONSE_SIZE(1);
+    ASSERT_CMD_RESPONSE(0, DRV8235::OPCODE_SET_THROTTLE, 7, Fw::CmdResponse::OK);
+    EXPECT_EQ(m_regs[REG_CTRL1], 17);
+    EXPECT_EQ(m_regs[CONFIG4] & BRIDGE_MASK, BRIDGE_REVERSE);
+    ASSERT_EVENTS_ThrottleCommanded_SIZE(1);
+    ASSERT_EVENTS_ThrottleCommanded(0, -0.5F, 17, BRIDGE_REVERSE);
+}
+
+void DRV8235Tester ::testSetThrottleCommandFails() {
+    this->configureAndInitialize();
+    m_busStatus = Drv::I2cStatus::I2C_ADDRESS_ERR;
+
+    this->sendCmd_SET_THROTTLE(0, 8, 0.5F);
+
+    ASSERT_CMD_RESPONSE_SIZE(1);
+    ASSERT_CMD_RESPONSE(0, DRV8235::OPCODE_SET_THROTTLE, 8, Fw::CmdResponse::EXECUTION_ERROR);
+    ASSERT_EVENTS_ThrottleCommanded_SIZE(0);
+    ASSERT_EVENTS_I2cError_SIZE(1);
+}
+
 // ----------------------------------------------------------------------
 // I2C mocks
 // ----------------------------------------------------------------------
@@ -265,6 +364,8 @@ void DRV8235Tester ::connectPorts() {
     // Tester -> component
     this->connect_to_read(0, this->component.get_read_InputPort(0));
     this->connect_to_poll(0, this->component.get_poll_InputPort(0));
+    this->connect_to_setThrottle(0, this->component.get_setThrottle_InputPort(0));
+    this->connect_to_cmdIn(0, this->component.get_cmdIn_InputPort(0));
 
     // Component -> tester (framework ports; names come from the Fw.Event
     // and Fw.Channel interfaces the component imports)
@@ -273,6 +374,8 @@ void DRV8235Tester ::connectPorts() {
     this->component.set_logTextOut_OutputPort(0, this->get_from_logTextOut(0));
 #endif
     this->component.set_tlmOut_OutputPort(0, this->get_from_tlmOut(0));
+    this->component.set_cmdRegOut_OutputPort(0, this->get_from_cmdRegOut(0));
+    this->component.set_cmdResponseOut_OutputPort(0, this->get_from_cmdResponseOut(0));
     this->component.set_timeCaller_OutputPort(0, this->get_from_timeCaller(0));
 
     // Component -> tester (I2C, stands in for Board.i2c0 or Board.i2c1)

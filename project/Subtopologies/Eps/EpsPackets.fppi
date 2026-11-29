@@ -67,4 +67,10 @@
     Eps.coilYm.Reading
     Eps.coilZp.Reading
     Eps.coilZm.Reading
+    Eps.coilXp.Throttle
+    Eps.coilXm.Throttle
+    Eps.coilYp.Throttle
+    Eps.coilYm.Throttle
+    Eps.coilZp.Throttle
+    Eps.coilZm.Throttle
   }

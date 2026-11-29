@@ -58,6 +58,41 @@ TEST(DRV8235Component, PollWithoutFaultEmitsNoFaultEvent) {
     tester.testPollWithoutFaultEmitsNoFaultEvent();
 }
 
+TEST(DRV8235Component, SetThrottleWritesVoltageThenBridge) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleWritesVoltageThenBridge();
+}
+
+TEST(DRV8235Component, SetThrottleReverseAndBrake) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleReverseAndBrake();
+}
+
+TEST(DRV8235Component, SetThrottleInitializesFirst) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleInitializesFirst();
+}
+
+TEST(DRV8235Component, SetThrottleBusFailureReinitializes) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleBusFailureReinitializes();
+}
+
+TEST(DRV8235Component, SetThrottleBeforeConfigureTouchesNoBus) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleBeforeConfigureTouchesNoBus();
+}
+
+TEST(DRV8235Component, SetThrottleCommand) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleCommand();
+}
+
+TEST(DRV8235Component, SetThrottleCommandFails) {
+    project::DRV8235Tester tester;
+    tester.testSetThrottleCommandFails();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

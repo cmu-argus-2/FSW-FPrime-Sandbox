@@ -10,6 +10,10 @@ module project {
         faultStatus: U8 @< FAULT_STATUS register
     }
 
+    @ Drive one magnetorquer coil. Throttle runs from -1 (full reverse) to 1
+    @ (full forward) and is clamped to that range; 0 brakes the bridge.
+    port CoilThrottleSet(value: F32) -> Drv.I2cStatus
+
     @ DRV8235 H-bridge driver for one magnetorquer coil.
     @
     @ The chip is unpowered until COIL_EN is high, so configure() only stores
@@ -26,6 +30,24 @@ module project {
         @ Rate group entry point for bench bring-up: sample, read the fault
         @ register, and publish telemetry. Not connected in flight.
         guarded input port poll: Svc.Sched
+
+        @ ADCS task entry point: set the coil's target voltage and direction
+        guarded input port setThrottle: project.CoilThrottleSet
+
+        @ Bench bring-up: drive the coil from the ground, as setThrottle does.
+        @ The coil keeps this throttle until the next command or setThrottle
+        @ call. Full throttle is the coil's 6.0 V rating, WSET_VSET code 35.
+        guarded command SET_THROTTLE(
+            value: F32 @< Throttle, -1 (full reverse) to 1 (full forward); 0 brakes
+        ) opcode 0
+
+        @ The throttle last written to the chip, after clamping
+        telemetry Throttle: F32
+
+        @ A SET_THROTTLE command reached the chip
+        event ThrottleCommanded(value: F32, vset: U8, bridge: U8) \
+            severity activity high \
+            format "DRV8235 throttle {.3f}: WSET_VSET={}, bridge={} (1 reverse, 2 forward, 3 brake)"
 
         @ Register read: write the register index, read one byte back
         output port busWriteRead: Drv.I2cWriteRead
@@ -60,6 +82,7 @@ module project {
             severity activity low format "DRV8235 at addr {} initialized"
 
         import Fw.Channel
+        import Fw.Command
         import Fw.Event
     }
 }

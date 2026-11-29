@@ -13,6 +13,10 @@ module EpsBench {
     import Ground.Subtopology
     import Board.Subtopology
     import Eps.Subtopology
+    # Magnetorquer bench test only: the IMU's magnetometer shows each coil's
+    # field, and the 0.5 Hz rate group polls the coil drivers.
+    import Base.SlowRateGroup
+    import Adcs.Subtopology
 
   # ----------------------------------------------------------------------
   # Pattern graph specifiers
@@ -64,6 +68,25 @@ module EpsBench {
       Eps.coilYm.busWrite     -> Board.i2c0.write
       Eps.coilZm.busWriteRead -> Board.i2c0.writeRead
       Eps.coilZm.busWrite     -> Board.i2c0.write
+    }
+
+    connections CoilBenchTest {
+      # Magnetorquer bench test only. Drive a coil with its SET_THROTTLE
+      # command and watch Adcs.imu.Mag change.
+      #
+      # IMU on i2c0, read every second (the first tick boots it).
+      Adcs.imu.busWriteRead -> Board.i2c0.writeRead
+      Adcs.imu.busWrite -> Board.i2c0.write
+      Base.rateGroup_1Hz.RateGroupMemberOut[7] -> Adcs.imu.run
+
+      # Coil voltage, current and fault flags every 2 s, in the CoilsBench
+      # packet (group 2: send Base.tlmSend.SET_LEVEL 2 to see it).
+      Base.rateGroup_0_5Hz.RateGroupMemberOut[0] -> Eps.coilXp.poll
+      Base.rateGroup_0_5Hz.RateGroupMemberOut[1] -> Eps.coilXm.poll
+      Base.rateGroup_0_5Hz.RateGroupMemberOut[2] -> Eps.coilYp.poll
+      Base.rateGroup_0_5Hz.RateGroupMemberOut[3] -> Eps.coilYm.poll
+      Base.rateGroup_0_5Hz.RateGroupMemberOut[4] -> Eps.coilZp.poll
+      Base.rateGroup_0_5Hz.RateGroupMemberOut[5] -> Eps.coilZm.poll
     }
 
   }

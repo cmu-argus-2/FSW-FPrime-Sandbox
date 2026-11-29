@@ -66,15 +66,57 @@ Drv::I2cStatus DRV8235::initialize() {
     return Drv::I2cStatus::I2C_OK;
 }
 
+Drv::I2cStatus DRV8235::ensureInitialized() {
+    if (!this->m_configured) {
+        return Drv::I2cStatus::I2C_OPEN_ERR;
+    }
+    if (this->m_initialized) {
+        return Drv::I2cStatus::I2C_OK;
+    }
+    return this->initialize();
+}
+
+Drv::I2cStatus DRV8235::applyThrottle(F32 throttle, DRV8235Math::Drive& drive) {
+    drive = DRV8235Math::driveFromThrottle(throttle);
+    if (!this->m_configured) {
+        return Drv::I2cStatus::I2C_OPEN_ERR;
+    }
+
+    Drv::I2cStatus status = this->ensureInitialized();
+    // Target voltage first, then the bridge, so the bridge never turns on
+    // with a stale target.
+    if (status == Drv::I2cStatus::I2C_OK) {
+        status = this->writeRegister(DRV8235Math::REG_CTRL1, drive.vset);
+    }
+    if (status == Drv::I2cStatus::I2C_OK) {
+        status = this->writeField({DRV8235Math::CONFIG4, DRV8235Math::BRIDGE_MASK, drive.bridge});
+    }
+    if (status != Drv::I2cStatus::I2C_OK) {
+        // As in takeSample: the chip may have lost power and its registers
+        this->m_initialized = false;
+        return status;
+    }
+
+    this->log_WARNING_HI_I2cError_ThrottleClear();
+    // The throttle as the chip now holds it: clamped, with NaN as 0
+    F32 applied = throttle;
+    if (!(applied == applied)) {
+        applied = 0.0F;
+    } else if (applied > 1.0F) {
+        applied = 1.0F;
+    } else if (applied < -1.0F) {
+        applied = -1.0F;
+    }
+    this->tlmWrite_Throttle(applied);
+    return Drv::I2cStatus::I2C_OK;
+}
+
 Drv::I2cStatus DRV8235::takeSample(Codes& codes, project::PowerSample& sample) {
     if (!this->m_configured) {
         return Drv::I2cStatus::I2C_OPEN_ERR;
     }
 
-    Drv::I2cStatus status = Drv::I2cStatus::I2C_OK;
-    if (!this->m_initialized) {
-        status = this->initialize();
-    }
+    Drv::I2cStatus status = this->ensureInitialized();
 
     // CONFIG4 carries the bridge direction, which sets the sign. It is read
     // from the chip rather than cached so a direction set by ADCS is honored.
@@ -109,6 +151,22 @@ Drv::I2cStatus DRV8235::takeSample(Codes& codes, project::PowerSample& sample) {
 Drv::I2cStatus DRV8235::read_handler(FwIndexType portNum, project::PowerSample& sample) {
     Codes codes = {0, 0, 0};
     return this->takeSample(codes, sample);
+}
+
+Drv::I2cStatus DRV8235::setThrottle_handler(FwIndexType portNum, F32 value) {
+    DRV8235Math::Drive drive = {0, 0};
+    return this->applyThrottle(value, drive);
+}
+
+void DRV8235::SET_THROTTLE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, F32 value) {
+    DRV8235Math::Drive drive = {0, 0};
+    if (this->applyThrottle(value, drive) != Drv::I2cStatus::I2C_OK) {
+        // The I2cError event (or ConfigurationError at boot) says why
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
+    this->log_ACTIVITY_HI_ThrottleCommanded(value, drive.vset, drive.bridge);
+    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
 
 void DRV8235::poll_handler(FwIndexType portNum, U32 context) {
