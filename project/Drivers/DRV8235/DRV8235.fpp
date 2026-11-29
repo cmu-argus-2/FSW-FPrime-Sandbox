@@ -14,12 +14,20 @@ module project {
     @ (full forward) and is clamped to that range; 0 brakes the bridge.
     port CoilThrottleSet(value: F32) -> Drv.I2cStatus
 
+    @ Tell a coil driver whether its supply (COIL_EN) is on
+    port CoilPowerState(powered: bool)
+
     @ DRV8235 H-bridge driver for one magnetorquer coil.
     @
     @ The chip is unpowered until COIL_EN is high, so configure() only stores
-    @ the address. The register setup runs on the first read, and runs again
+    @ the address. The register setup runs on the first access, and runs again
     @ after any bus failure, so a coil rail that is switched off and back on
     @ is set up again once it answers.
+    @
+    @ Whoever switches COIL_EN reports it through powerState. While the
+    @ supply is off, every entry point returns I2C_OPEN_ERR without touching
+    @ the bus or logging, as an unpowered chip cannot answer; once it is back
+    @ on, the next access sets the chip up again, since it lost its registers.
     passive component DRV8235 {
 
         @ EPS task entry point: coil voltage and current. Both are negative
@@ -33,6 +41,10 @@ module project {
 
         @ ADCS task entry point: set the coil's target voltage and direction
         guarded input port setThrottle: project.CoilThrottleSet
+
+        @ COIL_EN switched off or on. The supply is assumed on until told
+        @ otherwise, as the subtopology drives COIL_EN high at boot.
+        guarded input port powerState: project.CoilPowerState
 
         @ Bench bring-up: drive the coil from the ground, as setThrottle does.
         @ The coil keeps this throttle until the next command or setThrottle

@@ -67,7 +67,7 @@ Drv::I2cStatus DRV8235::initialize() {
 }
 
 Drv::I2cStatus DRV8235::ensureInitialized() {
-    if (!this->m_configured) {
+    if (!this->m_configured || !this->m_powered) {
         return Drv::I2cStatus::I2C_OPEN_ERR;
     }
     if (this->m_initialized) {
@@ -78,7 +78,7 @@ Drv::I2cStatus DRV8235::ensureInitialized() {
 
 Drv::I2cStatus DRV8235::applyThrottle(F32 throttle, DRV8235Math::Drive& drive) {
     drive = DRV8235Math::driveFromThrottle(throttle);
-    if (!this->m_configured) {
+    if (!this->m_configured || !this->m_powered) {
         return Drv::I2cStatus::I2C_OPEN_ERR;
     }
 
@@ -112,7 +112,7 @@ Drv::I2cStatus DRV8235::applyThrottle(F32 throttle, DRV8235Math::Drive& drive) {
 }
 
 Drv::I2cStatus DRV8235::takeSample(Codes& codes, project::PowerSample& sample) {
-    if (!this->m_configured) {
+    if (!this->m_configured || !this->m_powered) {
         return Drv::I2cStatus::I2C_OPEN_ERR;
     }
 
@@ -158,10 +158,19 @@ Drv::I2cStatus DRV8235::setThrottle_handler(FwIndexType portNum, F32 value) {
     return this->applyThrottle(value, drive);
 }
 
+void DRV8235::powerState_handler(FwIndexType portNum, bool powered) {
+    this->m_powered = powered;
+    if (!powered) {
+        // The chip loses its registers with its supply
+        this->m_initialized = false;
+    }
+}
+
 void DRV8235::SET_THROTTLE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, F32 value) {
     DRV8235Math::Drive drive = {0, 0};
     if (this->applyThrottle(value, drive) != Drv::I2cStatus::I2C_OK) {
-        // The I2cError event (or ConfigurationError at boot) says why
+        // The I2cError event says why, or ConfigurationError at boot; with the
+        // coil supply off there is no event
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
         return;
     }

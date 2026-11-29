@@ -43,6 +43,8 @@ class DRV8235Tester final : public DRV8235GTestBase {
     void testSetThrottleBeforeConfigureTouchesNoBus();
     void testSetThrottleCommand();
     void testSetThrottleCommandFails();
+    void testPowerOffSkipsTheBus();
+    void testPowerOnSetsTheChipUpAgain();
 
   private:
     // ----------------------------------------------------------------

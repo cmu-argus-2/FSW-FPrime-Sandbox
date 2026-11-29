@@ -12,6 +12,7 @@
 #include "project/Subtopologies/Base/SubtopologyTopologyDefs.hpp"
 #include "project/Subtopologies/Ground/SubtopologyTopologyDefs.hpp"
 
+#include "project/Subtopologies/Adcs/SubtopologyTopologyDefs.hpp"
 #include "project/Subtopologies/Board/SubtopologyTopologyDefs.hpp"
 #include "project/Subtopologies/Eps/SubtopologyTopologyDefs.hpp"
 

@@ -93,6 +93,16 @@ TEST(DRV8235Component, SetThrottleCommandFails) {
     tester.testSetThrottleCommandFails();
 }
 
+TEST(DRV8235Component, PowerOffSkipsTheBus) {
+    project::DRV8235Tester tester;
+    tester.testPowerOffSkipsTheBus();
+}
+
+TEST(DRV8235Component, PowerOnSetsTheChipUpAgain) {
+    project::DRV8235Tester tester;
+    tester.testPowerOnSetsTheChipUpAgain();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

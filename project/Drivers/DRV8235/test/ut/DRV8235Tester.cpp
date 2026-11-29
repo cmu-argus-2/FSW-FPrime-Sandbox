@@ -309,6 +309,39 @@ void DRV8235Tester ::testSetThrottleCommandFails() {
     ASSERT_EVENTS_I2cError_SIZE(1);
 }
 
+void DRV8235Tester ::testPowerOffSkipsTheBus() {
+    this->configureAndInitialize();
+
+    this->invoke_to_powerState(0, false);
+
+    // No entry point touches the bus or logs while the supply is off
+    project::PowerSample sample(123, 456);
+    ASSERT_TRUE(this->invoke_to_read(0, sample) == Drv::I2cStatus::I2C_OPEN_ERR);
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.5F) == Drv::I2cStatus::I2C_OPEN_ERR);
+    this->invoke_to_poll(0, 0);
+    this->sendCmd_SET_THROTTLE(0, 9, 0.5F);
+
+    ASSERT_from_busWriteRead_SIZE(0);
+    ASSERT_from_busWrite_SIZE(0);
+    ASSERT_EVENTS_SIZE(0);
+    ASSERT_TLM_SIZE(0);
+    ASSERT_EQ(sample.get_voltageMv(), 123);
+    ASSERT_CMD_RESPONSE(0, DRV8235::OPCODE_SET_THROTTLE, 9, Fw::CmdResponse::EXECUTION_ERROR);
+}
+
+void DRV8235Tester ::testPowerOnSetsTheChipUpAgain() {
+    this->configureAndInitialize();
+    this->invoke_to_powerState(0, false);
+    this->invoke_to_powerState(0, true);
+
+    // The chip lost its registers, so the next access runs the setup first
+    ASSERT_TRUE(this->invoke_to_setThrottle(0, 0.5F) == Drv::I2cStatus::I2C_OK);
+    ASSERT_EQ(m_writes.size(), 12U);
+    EXPECT_EQ(m_writes[10].reg, REG_CTRL1);
+    EXPECT_EQ(m_writes[10].value, 17);
+    ASSERT_EVENTS_Initialized_SIZE(1);
+}
+
 // ----------------------------------------------------------------------
 // I2C mocks
 // ----------------------------------------------------------------------
@@ -365,6 +398,7 @@ void DRV8235Tester ::connectPorts() {
     this->connect_to_read(0, this->component.get_read_InputPort(0));
     this->connect_to_poll(0, this->component.get_poll_InputPort(0));
     this->connect_to_setThrottle(0, this->component.get_setThrottle_InputPort(0));
+    this->connect_to_powerState(0, this->component.get_powerState_InputPort(0));
     this->connect_to_cmdIn(0, this->component.get_cmdIn_InputPort(0));
 
     // Component -> tester (framework ports; names come from the Fw.Event
