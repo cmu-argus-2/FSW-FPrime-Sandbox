@@ -15,6 +15,7 @@ namespace project {
 // out-of-line definition. Without these the tests fail to link.
 constexpr FwSizeType AdcsManagerTester::MAX_HISTORY_SIZE;
 constexpr U32 AdcsManagerTester::MAG_SCRIPT_LENGTH;
+constexpr U32 AdcsManagerTester::COILS;
 
 namespace {
 
@@ -27,6 +28,23 @@ const project::ImuVector STABLE_RATE(0.1F, -0.2F, 0.2F);  // 0.3 rad/s
 const project::ImuVector VERY_FAST_RATE(2.0F, 2.0F, 2.0F);  // 3.46 rad/s
 
 const F32 NO_THROTTLE[AdcsLogic::COIL_COUNT] = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+const bool ALL_COILS[AdcsLogic::COIL_COUNT] = {true, true, true, true, true, true};
+
+project::CoilThrottles toTlm(const F32 throttle[AdcsLogic::COIL_COUNT]) {
+    project::CoilThrottles out;
+    for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+        out[coil] = throttle[coil];
+    }
+    return out;
+}
+
+project::CoilAvailability toTlm(const bool available[AdcsLogic::COIL_COUNT]) {
+    project::CoilAvailability out;
+    for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+        out[coil] = available[coil];
+    }
+    return out;
+}
 
 }  // namespace
 
@@ -65,6 +83,9 @@ void AdcsManagerTester::testStartupDoesNothing() {
     EXPECT_EQ(this->m_magReads, 0U);
     EXPECT_EQ(this->m_gyroReads, 0U);
     EXPECT_EQ(this->m_rangeGets, 0U);
+    for (U32 coil = 0; coil < COILS; coil++) {
+        EXPECT_EQ(this->m_coilCalls[coil], 0U) << "coil " << coil;
+    }
     ASSERT_TLM_SIZE(0);
     ASSERT_EVENTS_SIZE(0);
 }
@@ -98,12 +119,24 @@ void AdcsManagerTester::testBdotCycle() {
     ASSERT_TLM_Dipole(0, project::AdcsDipole({u.x, u.y, u.z}));
     EXPECT_GT(AdcsLogic::norm(u), 0.0F);
 
-    // No coil is available yet, so every allocated throttle is 0.
-    ASSERT_TLM_Throttles_SIZE(1);
-    ASSERT_TLM_Throttles(0, project::CoilThrottles(NO_THROTTLE));
-
-    // The run's field is the last sample.
+    // The run's field is the last sample, and the allocation uses it.
     const AdcsLogic::Vec3 last = this->scriptedFieldT(6);
+
+    // Every coil answered, so the command is spread over all six; each coil
+    // got its share while on, then 0.
+    F32 expected[AdcsLogic::COIL_COUNT];
+    AdcsLogic::allocate(u, last, ALL_COILS, expected);
+    ASSERT_TLM_Throttles_SIZE(1);
+    ASSERT_TLM_Throttles(0, toTlm(expected));
+    ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
+    for (U32 coil = 0; coil < COILS; coil++) {
+        EXPECT_FLOAT_EQ(this->m_coilLargest[coil], expected[coil]) << "coil " << coil;
+        EXPECT_EQ(this->m_coilLast[coil], 0.0F) << "coil " << coil;
+        // The probe, the command and the switch-off
+        EXPECT_EQ(this->m_coilCalls[coil], 3U) << "coil " << coil;
+    }
+    EXPECT_GT(AdcsLogic::norm({expected[0], expected[2], expected[4]}), 0.0F);
+
     ASSERT_TLM_Mag(0, project::ImuVector(last.x, last.y, last.z));
     ASSERT_TLM_MagStatus(0, project::AdcsSensorStatus::OK);
     ASSERT_TLM_Gyro(0, STABLE_RATE);
@@ -146,6 +179,16 @@ void AdcsManagerTester::testBcrossCycle() {
     ASSERT_TLM_Dipole_SIZE(1);
     ASSERT_TLM_Dipole(0, project::AdcsDipole({u.x, u.y, u.z}));
     ASSERT_TLM_Controller(0, project::AdcsController::BCROSS);
+
+    // Each coil was updated every step and switched off at the end.
+    F32 expected[AdcsLogic::COIL_COUNT];
+    AdcsLogic::allocate(u, field, ALL_COILS, expected);
+    ASSERT_TLM_Throttles(0, toTlm(expected));
+    for (U32 coil = 0; coil < COILS; coil++) {
+        EXPECT_EQ(this->m_coilCalls[coil], this->m_gyroReads - 1U + 2U) << "coil " << coil;
+        EXPECT_FLOAT_EQ(this->m_coilLargest[coil], expected[coil]) << "coil " << coil;
+        EXPECT_EQ(this->m_coilLast[coil], 0.0F) << "coil " << coil;
+    }
 }
 
 void AdcsManagerTester::testLowPowerSkipsSensing() {
@@ -163,6 +206,9 @@ void AdcsManagerTester::testLowPowerSkipsSensing() {
     ASSERT_TLM_SatState(0, project::SatelliteState::LOW_POWER);
     ASSERT_TLM_Gyro_SIZE(0);
     ASSERT_TLM_Mag_SIZE(0);
+    for (U32 coil = 0; coil < COILS; coil++) {
+        EXPECT_EQ(this->m_coilLargest[coil], 0.0F) << "coil " << coil;
+    }
 }
 
 void AdcsManagerTester::testVeryFastTumblingStopsControl() {
@@ -216,6 +262,59 @@ void AdcsManagerTester::testImuBootRetried() {
     EXPECT_EQ(this->m_bootCalls, 3U);
 }
 
+void AdcsManagerTester::testMissingCoilLeftOut() {
+    this->m_coilPresent[1] = false;  // XM
+
+    this->runOnce();
+
+    const bool available[AdcsLogic::COIL_COUNT] = {true, false, true, true, true, true};
+    AdcsLogic::Vec3 samples[AdcsLogic::BDOT_SAMPLES];
+    for (U32 k = 0; k < AdcsLogic::BDOT_SAMPLES; k++) {
+        samples[k] = this->scriptedFieldT(k + 1);
+    }
+    const AdcsLogic::Vec3 u = AdcsLogic::bdot(samples, 0.08F);
+    F32 expected[AdcsLogic::COIL_COUNT];
+    AdcsLogic::allocate(u, this->scriptedFieldT(6), available, expected);
+
+    // XP carries the whole X share, and XM was only tried
+    ASSERT_TLM_CoilsAvailable(0, toTlm(available));
+    ASSERT_TLM_Throttles(0, toTlm(expected));
+    EXPECT_EQ(expected[1], 0.0F);
+    EXPECT_EQ(this->m_coilCalls[1], 1U);
+    EXPECT_FLOAT_EQ(this->m_coilLargest[0], expected[0]);
+
+    // The next run tries it again
+    this->runOnce();
+    EXPECT_EQ(this->m_coilCalls[1], 2U);
+}
+
+void AdcsManagerTester::testCoilDropsOutAndRecovers() {
+    // LOW_POWER keeps each run short: a probe and one zero command per coil
+    this->setState(project::SatelliteState::LOW_POWER);
+    this->runOnce();
+    ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
+    EXPECT_EQ(this->m_coilCalls[4], 2U);
+
+    // ZP stops answering: its command fails and it drops out
+    this->clearHistory();
+    this->m_coilPresent[4] = false;
+    this->runOnce();
+    const bool withoutZp[AdcsLogic::COIL_COUNT] = {true, true, true, true, false, true};
+    ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
+
+    // While absent it is only probed
+    this->clearHistory();
+    this->runOnce();
+    EXPECT_EQ(this->m_coilCalls[4], 4U);
+    ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
+
+    // It answers again: the next probe brings it back
+    this->clearHistory();
+    this->m_coilPresent[4] = true;
+    this->runOnce();
+    ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
+}
+
 // ----------------------------------------------------------------------
 // Fake IMU
 // ----------------------------------------------------------------------
@@ -255,6 +354,24 @@ Fw::Success AdcsManagerTester::from_imuSetGyroRange_handler(FwIndexType portNum,
     this->m_lastRangeSet = range;
     this->m_range = range;
     return Fw::Success::SUCCESS;
+}
+
+// ----------------------------------------------------------------------
+// Fake coil drivers
+// ----------------------------------------------------------------------
+
+Drv::I2cStatus AdcsManagerTester::from_coilThrottle_handler(FwIndexType portNum, F32 value) {
+    EXPECT_LT(portNum, static_cast<FwIndexType>(COILS));
+    const U32 coil = static_cast<U32>(portNum);
+    this->m_coilCalls[coil]++;
+    if (!this->m_coilPresent[coil]) {
+        return Drv::I2cStatus::I2C_ADDRESS_ERR;
+    }
+    this->m_coilLast[coil] = value;
+    if (value * value > this->m_coilLargest[coil] * this->m_coilLargest[coil]) {
+        this->m_coilLargest[coil] = value;
+    }
+    return Drv::I2cStatus::I2C_OK;
 }
 
 // ----------------------------------------------------------------------

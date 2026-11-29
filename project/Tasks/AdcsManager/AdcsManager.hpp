@@ -79,9 +79,12 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! Zero the dipole and the coils.
     void stopControl();
 
-    //! Send each coil its throttle. The coil drivers are not connected yet,
-    //! so this is where their ports will be called; until then it has no
-    //! effect, and every coil is reported unavailable to the allocator.
+    //! Try every unavailable, connected coil with a zero throttle, and mark
+    //! the ones that answer available.
+    void probeCoils();
+
+    //! Send each available coil its throttle. A coil whose command fails
+    //! becomes unavailable.
     void commandCoils(const F32 throttle[AdcsLogic::COIL_COUNT]);
 
     //! Publish this run's telemetry. `sensed` is false when the run skipped
@@ -115,7 +118,7 @@ class AdcsManager final : public AdcsManagerComponentBase {
     AdcsLogic::Vec3 m_dipole;
     F32 m_throttle[AdcsLogic::COIL_COUNT];
 
-    //! Which coils can be commanded. None until the coil drivers exist.
+    //! Which coils answered their last command
     bool m_coilAvailable[AdcsLogic::COIL_COUNT];
 };
 

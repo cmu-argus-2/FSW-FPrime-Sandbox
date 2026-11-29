@@ -38,7 +38,7 @@
     Adcs.imu.PmuStatus
   }
 
-  # ADCS task: one packet per run, 69 bytes of data.
+  # ADCS task: one packet per run, 75 bytes of data.
   packet AdcsTask id 303 group 1 {
     Adcs.adcsManager.SatState
     Adcs.adcsManager.Controller
@@ -49,5 +49,6 @@
     Adcs.adcsManager.MagStatus
     Adcs.adcsManager.Dipole
     Adcs.adcsManager.Throttles
+    Adcs.adcsManager.CoilsAvailable
     Adcs.adcsManager.CycleTimeUs
   }

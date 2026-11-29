@@ -14,6 +14,7 @@
 
 #include "project/Subtopologies/Board/SubtopologyTopologyDefs.hpp"
 #include "project/Subtopologies/Eps/SubtopologyTopologyDefs.hpp"
+#include "project/Subtopologies/Adcs/SubtopologyTopologyDefs.hpp"
 
 // Telemetry packet list passed to Base.tlmSend in its configComponents phase
 #include "project/Deployments/Argus/Top/Argus_ArgusPacketsTlmPacketsAc.hpp"

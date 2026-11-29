@@ -44,6 +44,9 @@ module project {
     @ Normalized throttle per coil: XP, XM, YP, YM, ZP, ZM. Each in -1..1.
     array CoilThrottles = [6] F32
 
+    @ Whether each coil driver is answering, in the same order
+    array CoilAvailability = [6] bool
+
     # ----------------------------------------------------------------------
     # Component
     # ----------------------------------------------------------------------
@@ -62,10 +65,15 @@ module project {
     @ skips sensing and control, and DETUMBLING and NOMINAL set the
     @ gyroscope range to 2000 and 125 deg/s.
     @
+    @ A coil counts as available once its driver answers. Each run tries
+    @ every unavailable coil again with a zero throttle, and a coil whose
+    @ command fails is unavailable until it answers again. The allocator
+    @ spreads the dipole over the available coils only. A coil port left
+    @ unconnected is never available.
+    @
     @ Known limitations, until the parts they need exist:
-    @ - The coils are not connected. Every coil is treated as unavailable,
-    @   so the allocated throttles are 0; the dipole command is still
-    @   computed and published.
+    @ - COIL_EN is not switched: the coils are zeroed, not powered down, in
+    @   LOW_POWER and while control is off.
     @ - The satellite state and the controller are set by command rather
     @   than by the state manager and persistent storage.
     @ - The magnetometer is used uncalibrated (zero bias, unit scale).
@@ -98,6 +106,13 @@ module project {
 
         @ Change the gyroscope range
         output port imuSetGyroRange: project.ImuGyroRangeSet
+
+        # ----------------------------------------------------------------------
+        # Magnetorquers
+        # ----------------------------------------------------------------------
+
+        @ One per coil, in CoilThrottles order: XP, XM, YP, YM, ZP, ZM
+        output port coilThrottle: [6] project.CoilThrottleSet
 
         # ----------------------------------------------------------------------
         # Commands
@@ -149,6 +164,9 @@ module project {
 
         @ Throttle allocated to each coil by the run's last control step
         telemetry Throttles: CoilThrottles
+
+        @ Coils the run's allocation could use
+        telemetry CoilsAvailable: CoilAvailability
 
         @ Time the run took, from the tick to the end of the control cycle,
         @ in microseconds

@@ -11,6 +11,7 @@ module Argus {
     import Ground.Subtopology
     import Board.Subtopology
     import Eps.Subtopology
+    import Adcs.Subtopology
 
   # ----------------------------------------------------------------------
   # Pattern graph specifiers
@@ -62,6 +63,26 @@ module Argus {
       Eps.coilYm.busWrite     -> Board.i2c0.write
       Eps.coilZm.busWriteRead -> Board.i2c0.writeRead
       Eps.coilZm.busWrite     -> Board.i2c0.write
+    }
+
+    connections AdcsWiring {
+      # ADCS task on the 1 Hz rate group, after the EPS task
+      Base.rateGroup_1Hz.RateGroupMemberOut[7] -> Adcs.adcsManager.run
+
+      # IMU on I2C0
+      Adcs.imu.busWriteRead -> Board.i2c0.writeRead
+      Adcs.imu.busWrite     -> Board.i2c0.write
+
+      # The ADCS task drives the torque coils; EPS reads the same drivers
+      # for their voltage and current. Ports in CoilThrottles order.
+      Adcs.adcsManager.coilThrottle[0] -> Eps.coilXp.setThrottle
+      Adcs.adcsManager.coilThrottle[1] -> Eps.coilXm.setThrottle
+      Adcs.adcsManager.coilThrottle[2] -> Eps.coilYp.setThrottle
+      Adcs.adcsManager.coilThrottle[3] -> Eps.coilYm.setThrottle
+      Adcs.adcsManager.coilThrottle[4] -> Eps.coilZp.setThrottle
+      Adcs.adcsManager.coilThrottle[5] -> Eps.coilZm.setThrottle
+
+      # The light sensors are not wired: the ADCS task does not use them yet.
     }
 
   }

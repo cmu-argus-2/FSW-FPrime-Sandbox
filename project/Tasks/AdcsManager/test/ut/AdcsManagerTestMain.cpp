@@ -65,6 +65,16 @@ TEST(AdcsManager, RetriesImuBoot) {
     tester.testImuBootRetried();
 }
 
+TEST(AdcsManager, LeavesMissingCoilOut) {
+    project::AdcsManagerTester tester;
+    tester.testMissingCoilLeftOut();
+}
+
+TEST(AdcsManager, CoilDropsOutAndRecovers) {
+    project::AdcsManagerTester tester;
+    tester.testCoilDropsOutAndRecovers();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

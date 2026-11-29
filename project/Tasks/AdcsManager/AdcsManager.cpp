@@ -89,6 +89,8 @@ void AdcsManager::run_handler(FwIndexType portNum, U32 context) {
         return;
     }
 
+    this->probeCoils();
+
     if (this->m_satState == project::SatelliteState::LOW_POWER) {
         this->stopControl();
         this->publish(false, runStart);
@@ -248,8 +250,23 @@ void AdcsManager::stopControl() {
     this->commandCoils(NO_THROTTLE);
 }
 
+void AdcsManager::probeCoils() {
+    for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+        const FwIndexType port = static_cast<FwIndexType>(coil);
+        if (!this->m_coilAvailable[coil] && this->isConnected_coilThrottle_OutputPort(port)) {
+            this->m_coilAvailable[coil] = (this->coilThrottle_out(port, 0.0F) == Drv::I2cStatus::I2C_OK);
+        }
+    }
+}
+
 void AdcsManager::commandCoils(const F32 throttle[AdcsLogic::COIL_COUNT]) {
-    (void)throttle;
+    for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+        if (this->m_coilAvailable[coil]) {
+            const FwIndexType port = static_cast<FwIndexType>(coil);
+            // The driver has already reported the failure
+            this->m_coilAvailable[coil] = (this->coilThrottle_out(port, throttle[coil]) == Drv::I2cStatus::I2C_OK);
+        }
+    }
 }
 
 void AdcsManager::publish(bool sensed, const Os::RawTime& runStart) {
@@ -268,6 +285,11 @@ void AdcsManager::publish(bool sensed, const Os::RawTime& runStart) {
         throttles[coil] = this->m_throttle[coil];
     }
     this->tlmWrite_Throttles(throttles);
+    project::CoilAvailability available;
+    for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+        available[coil] = this->m_coilAvailable[coil];
+    }
+    this->tlmWrite_CoilsAvailable(available);
     this->tlmWrite_CycleTimeUs(elapsedUs(runStart));
 }
 
