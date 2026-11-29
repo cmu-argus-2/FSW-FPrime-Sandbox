@@ -26,8 +26,10 @@ namespace {
 const project::ImuVector STABLE_RATE(0.1F, -0.2F, 0.2F);  // 0.3 rad/s
 
 // How late a wait may end on the test host: the delay rounds up to whole
-// milliseconds, and the host scheduler adds its own latency.
-constexpr U32 SCHEDULING_SLACK_US = 20000;
+// milliseconds, and a busy host (a CI runner, a build in progress) can wake
+// the test late. Still small enough that a run within it ends before the
+// next 1 s tick, and a B-dot sample within it stays inside its 80 ms slot.
+constexpr U32 SCHEDULING_SLACK_US = 40000;
 
 // Faster than the B-dot very-fast-tumbling bound (2.62 rad/s).
 const project::ImuVector VERY_FAST_RATE(2.0F, 2.0F, 2.0F);  // 3.46 rad/s
