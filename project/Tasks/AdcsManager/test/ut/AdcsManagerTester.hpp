@@ -13,7 +13,10 @@
 #ifndef PROJECT_ADCSMANAGER_TESTER_HPP
 #define PROJECT_ADCSMANAGER_TESTER_HPP
 
+#include <vector>
+
 #include "AdcsManagerGTestBase.hpp"
+#include "Os/RawTime.hpp"
 #include "project/Tasks/AdcsManager/AdcsManager.hpp"
 
 namespace project {
@@ -40,7 +43,7 @@ class AdcsManagerTester final : public AdcsManagerGTestBase {
     //! NOMINAL wants 125 deg/s and leaves a range that already matches.
     void testNominalKeepsMatchingRange();
 
-    //! A B-cross run: the gyroscope re-read every 50 ms for 1 s.
+    //! A B-cross run: the gyroscope re-read every 50 ms, inside the run budget.
     void testBcrossCycle();
 
     //! LOW_POWER skips sensing and control.
@@ -58,7 +61,7 @@ class AdcsManagerTester final : public AdcsManagerGTestBase {
     //! A failed IMU boot is retried on the next run, and only until it works.
     void testImuBootRetried();
 
-    //! An absent coil is left out of the allocation and tried again each run.
+    //! An absent coil is left out of the allocation and tried every 10 runs.
     void testMissingCoilLeftOut();
 
     //! A coil whose command fails drops out, and returns once it answers.
@@ -96,6 +99,9 @@ class AdcsManagerTester final : public AdcsManagerGTestBase {
     //! The field the component should see for magnetometer read `index`, in T.
     AdcsLogic::Vec3 scriptedFieldT(U32 index) const;
 
+    //! Microseconds from `earlier` to `later`
+    static U32 usBetween(const Os::RawTime& earlier, const Os::RawTime& later);
+
     AdcsManager component;
 
     // Magnetometer script, in uT: read k returns sample min(k, last).
@@ -112,6 +118,7 @@ class AdcsManagerTester final : public AdcsManagerGTestBase {
     U32 m_bootCalls = 0;
     U32 m_gyroReads = 0;
     U32 m_magReads = 0;
+    std::vector<Os::RawTime> m_magReadTimes;  //!< When each magnetometer read happened
     U32 m_rangeGets = 0;
     U32 m_rangeSets = 0;
     project::GyroRange m_lastRangeSet;

@@ -22,16 +22,27 @@ class AdcsManager final : public AdcsManagerComponentBase {
     // Control cycle timing, in microseconds
     // ----------------------------------------------------------------------
 
-    //! B-dot: spacing of the six magnetometer samples. The IMU refreshes its
-    //! magnetometer data every 80 ms (12.5 Hz), so each sample is new.
+    //! Every run ends within this time of its tick, leaving the rest of the
+    //! 1 s period for tick jitter and the next run's start. A run that
+    //! finished late would delay the next one, and the delays would add up.
+    static constexpr U32 RUN_BUDGET_US = 950000;
+
+    //! B-dot: spacing of the six magnetometer samples, which the derivative
+    //! assumes exactly. The IMU refreshes its magnetometer data every 80 ms
+    //! (12.5 Hz), so each sample is new.
     static constexpr U32 MAG_SAMPLE_INTERVAL_US = 80000;
 
-    //! B-dot: how long the coils stay on after the samples.
+    //! B-dot: how long the coils stay on after the samples, cut short if
+    //! the run would otherwise overrun RUN_BUDGET_US.
     static constexpr U32 BDOT_COILS_ON_US = 500000;
 
-    //! B-cross: length of the control cycle, and its gyroscope period.
-    static constexpr U32 BCROSS_CYCLE_US = 1000000;
+    //! B-cross: gyroscope and coil update period. Steps run on a fixed grid
+    //! until the next one would end past RUN_BUDGET_US.
     static constexpr U32 BCROSS_STEP_US = 50000;
+
+    //! Coils that are not answering are tried again on every this many runs,
+    //! as a bus with no chip on it can take hundreds of ms to time out.
+    static constexpr U32 COIL_PROBE_INTERVAL_RUNS = 10;
 
     explicit AdcsManager(const char* const compName);
     ~AdcsManager() override;
@@ -65,13 +76,13 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! Advance the mode, reporting a change.
     void updateMode();
 
-    //! Six magnetometer samples, the B-dot command for the coils, then the
-    //! coils on for BDOT_COILS_ON_US and off.
-    void bdotCycle();
+    //! Six magnetometer samples MAG_SAMPLE_INTERVAL_US apart, the B-dot
+    //! command for the coils, then the coils on for BDOT_COILS_ON_US and off.
+    void bdotCycle(const Os::RawTime& runStart);
 
     //! The gyroscope re-read and the B-cross command updated every
-    //! BCROSS_STEP_US for BCROSS_CYCLE_US, then the coils off.
-    void bcrossCycle();
+    //! BCROSS_STEP_US until the run budget is used, then the coils off.
+    void bcrossCycle(const Os::RawTime& runStart);
 
     //! Allocate m_dipole to the coils and command them.
     void allocateAndCommand();
@@ -79,8 +90,9 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! Zero the dipole and the coils.
     void stopControl();
 
-    //! Try every unavailable, connected coil with a zero throttle, and mark
-    //! the ones that answer available.
+    //! Every COIL_PROBE_INTERVAL_RUNS runs, starting with the first: try
+    //! every unavailable, connected coil with a zero throttle, and mark the
+    //! ones that answer available.
     void probeCoils();
 
     //! Send each available coil its throttle. A coil whose command fails
@@ -94,6 +106,11 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! Sleep for at least `microseconds`. The Zephyr task delay sleeps whole
     //! milliseconds and truncates, so this rounds up.
     static void sleepAtLeastUs(U32 microseconds);
+
+    //! Sleep until at least `offsetUs` after `start`; return at once if that
+    //! time has passed. Waiting on fixed offsets keeps a sequence of waits
+    //! from accumulating each one's rounding.
+    static void sleepUntilUs(const Os::RawTime& start, U32 offsetUs);
 
     //! Microseconds since `start`. A clock failure reads as the largest
     //! value, so a wait that depends on it ends instead of running forever.
@@ -120,6 +137,9 @@ class AdcsManager final : public AdcsManagerComponentBase {
 
     //! Which coils answered their last command
     bool m_coilAvailable[AdcsLogic::COIL_COUNT];
+
+    //! Runs left before unavailable coils are tried again
+    U32 m_runsUntilProbe;
 };
 
 }  // namespace project

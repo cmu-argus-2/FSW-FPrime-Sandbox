@@ -24,6 +24,10 @@ namespace {
 // and control stays on.
 const project::ImuVector STABLE_RATE(0.1F, -0.2F, 0.2F);  // 0.3 rad/s
 
+// How late a wait may end on the test host: the delay rounds up to whole
+// milliseconds, and the host scheduler adds its own latency.
+constexpr U32 SCHEDULING_SLACK_US = 20000;
+
 // Faster than the B-dot very-fast-tumbling bound (2.62 rad/s).
 const project::ImuVector VERY_FAST_RATE(2.0F, 2.0F, 2.0F);  // 3.46 rad/s
 
@@ -103,8 +107,18 @@ void AdcsManagerTester::testBdotCycle() {
     ASSERT_EQ(this->m_rangeSets, 1U);
     EXPECT_EQ(this->m_lastRangeSet, project::GyroRange::DPS_2000);
 
-    // Five 80 ms gaps and 500 ms with the coils on.
+    // Five 80 ms gaps and 500 ms with the coils on, inside the run budget.
     EXPECT_GE(elapsed, 5U * AdcsManager::MAG_SAMPLE_INTERVAL_US + AdcsManager::BDOT_COILS_ON_US);
+    EXPECT_LT(elapsed, AdcsManager::RUN_BUDGET_US + SCHEDULING_SLACK_US);
+
+    // The six samples sit on an 80 ms grid from the first: no gap is short,
+    // and the spacing does not grow with each read.
+    ASSERT_EQ(this->m_magReadTimes.size(), 7U);
+    for (U32 k = 2; k < 7; k++) {
+        const U32 offset = this->usBetween(this->m_magReadTimes[1], this->m_magReadTimes[k]);
+        EXPECT_GE(offset, (k - 1) * AdcsManager::MAG_SAMPLE_INTERVAL_US) << "sample " << k - 1;
+        EXPECT_LT(offset, (k - 1) * AdcsManager::MAG_SAMPLE_INTERVAL_US + SCHEDULING_SLACK_US) << "sample " << k - 1;
+    }
 
     ASSERT_EVENTS_ModeChanged_SIZE(1);
     ASSERT_EVENTS_ModeChanged(0, project::AdcsMode::TUMBLING, project::AdcsMode::STABLE);
@@ -166,11 +180,12 @@ void AdcsManagerTester::testBcrossCycle() {
 
     const U32 elapsed = this->runOnce();
 
-    // The cycle fills a full second, re-reading the gyroscope every 50 ms:
-    // the snapshot read plus at most 20 more.
-    EXPECT_GE(elapsed, AdcsManager::BCROSS_CYCLE_US);
+    // The cycle fills the run budget and no more, re-reading the gyroscope
+    // every 50 ms: the snapshot read plus at most 19 more.
+    EXPECT_GE(elapsed, AdcsManager::RUN_BUDGET_US - AdcsManager::BCROSS_STEP_US);
+    EXPECT_LT(elapsed, AdcsManager::RUN_BUDGET_US + SCHEDULING_SLACK_US);
     EXPECT_GE(this->m_gyroReads, 10U);
-    EXPECT_LE(this->m_gyroReads, 21U);
+    EXPECT_LE(this->m_gyroReads, 1U + AdcsManager::RUN_BUDGET_US / AdcsManager::BCROSS_STEP_US);
     EXPECT_EQ(this->m_magReads, 1U);
 
     // The command uses the snapshot field and the latest rate.
@@ -283,7 +298,13 @@ void AdcsManagerTester::testMissingCoilLeftOut() {
     EXPECT_EQ(this->m_coilCalls[1], 1U);
     EXPECT_FLOAT_EQ(this->m_coilLargest[0], expected[0]);
 
-    // The next run tries it again
+    // It is tried again on the 10th run after, not before. LOW_POWER keeps
+    // those runs short.
+    this->setState(project::SatelliteState::LOW_POWER);
+    for (U32 run = 1; run < AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
+        this->runOnce();
+    }
+    EXPECT_EQ(this->m_coilCalls[1], 1U);
     this->runOnce();
     EXPECT_EQ(this->m_coilCalls[1], 2U);
 }
@@ -302,17 +323,21 @@ void AdcsManagerTester::testCoilDropsOutAndRecovers() {
     const bool withoutZp[AdcsLogic::COIL_COUNT] = {true, true, true, true, false, true};
     ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
 
-    // While absent it is only probed
-    this->clearHistory();
-    this->runOnce();
-    EXPECT_EQ(this->m_coilCalls[4], 4U);
-    ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
-
-    // It answers again: the next probe brings it back
-    this->clearHistory();
+    // While absent it is not commanded, and it answers again before the
+    // next probe: still unavailable until that probe
     this->m_coilPresent[4] = true;
+    for (U32 run = 2; run < AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
+        this->clearHistory();
+        this->runOnce();
+        ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
+    }
+    EXPECT_EQ(this->m_coilCalls[4], 3U);
+
+    // The 10th run's probe brings it back
+    this->clearHistory();
     this->runOnce();
     ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
+    EXPECT_EQ(this->m_coilCalls[4], 5U);  // the probe and the zero command
 }
 
 // ----------------------------------------------------------------------
@@ -334,6 +359,9 @@ Fw::Success AdcsManagerTester::from_imuReadGyro_handler(FwIndexType portNum, pro
 }
 
 Fw::Success AdcsManagerTester::from_imuReadMag_handler(FwIndexType portNum, project::ImuVector& sample) {
+    Os::RawTime now;
+    (void)now.now();
+    this->m_magReadTimes.push_back(now);
     const U32 index = (this->m_magReads < MAG_SCRIPT_LENGTH) ? this->m_magReads : MAG_SCRIPT_LENGTH - 1;
     this->m_magReads++;
     if (this->m_magFails) {
@@ -404,6 +432,12 @@ void AdcsManagerTester::setController(project::AdcsController::T controller) {
     EXPECT_EQ(this->component.doDispatch(), Fw::QueuedComponentBase::MSG_DISPATCH_OK);
     ASSERT_CMD_RESPONSE_SIZE(1);
     ASSERT_CMD_RESPONSE(0, AdcsManager::OPCODE_SET_CONTROLLER, 0, Fw::CmdResponse::OK);
+}
+
+U32 AdcsManagerTester::usBetween(const Os::RawTime& earlier, const Os::RawTime& later) {
+    U32 us = 0;
+    (void)later.getDiffUsec(earlier, us);
+    return us;
 }
 
 AdcsLogic::Vec3 AdcsManagerTester::scriptedFieldT(U32 index) const {

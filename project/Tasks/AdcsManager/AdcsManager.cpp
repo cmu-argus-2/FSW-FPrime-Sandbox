@@ -14,10 +14,11 @@ namespace project {
 // This project builds as C++14, where a `static constexpr` member that is
 // bound to a reference anywhere (the gtest macros do this) needs an
 // out-of-line definition, or the link fails.
+constexpr U32 AdcsManager::RUN_BUDGET_US;
 constexpr U32 AdcsManager::MAG_SAMPLE_INTERVAL_US;
 constexpr U32 AdcsManager::BDOT_COILS_ON_US;
-constexpr U32 AdcsManager::BCROSS_CYCLE_US;
 constexpr U32 AdcsManager::BCROSS_STEP_US;
+constexpr U32 AdcsManager::COIL_PROBE_INTERVAL_RUNS;
 
 namespace {
 
@@ -67,7 +68,8 @@ AdcsManager::AdcsManager(const char* const compName)
       m_magStatus(AdcsLogic::Status::OK),
       m_dipole(AdcsLogic::ZERO),
       m_throttle{},
-      m_coilAvailable{} {}
+      m_coilAvailable{},
+      m_runsUntilProbe(0) {}
 
 AdcsManager::~AdcsManager() {}
 
@@ -107,9 +109,9 @@ void AdcsManager::run_handler(FwIndexType portNum, U32 context) {
     if (this->m_mode == AdcsLogic::Mode::ACS_OFF || this->m_mode == AdcsLogic::Mode::VF_TUMBLING) {
         this->stopControl();
     } else if (this->m_controller == AdcsLogic::Controller::BDOT) {
-        this->bdotCycle();
+        this->bdotCycle(runStart);
     } else {
-        this->bcrossCycle();
+        this->bcrossCycle(runStart);
     }
 
     this->publish(true, runStart);
@@ -179,19 +181,21 @@ void AdcsManager::updateMode() {
     }
 }
 
-void AdcsManager::bdotCycle() {
-    // Only samples that pass the plausibility check are kept; the control
-    // law needs all six.
+void AdcsManager::bdotCycle(const Os::RawTime& runStart) {
+    // Samples are taken on a fixed grid from the first, so their spacing is
+    // the one the derivative assumes, whatever each read takes. Only samples
+    // that pass the plausibility check are kept; the control law needs all
+    // six.
+    Os::RawTime sampleStart;
+    (void)sampleStart.now();
     AdcsLogic::Vec3 samples[AdcsLogic::BDOT_SAMPLES];
     U32 good = 0;
     for (U32 k = 0; k < AdcsLogic::BDOT_SAMPLES; k++) {
+        sleepUntilUs(sampleStart, k * MAG_SAMPLE_INTERVAL_US);
         AdcsLogic::Vec3 field;
         if (this->readMag(field) == AdcsLogic::Status::OK) {
             samples[good] = field;
             good++;
-        }
-        if (k + 1 < AdcsLogic::BDOT_SAMPLES) {
-            sleepAtLeastUs(MAG_SAMPLE_INTERVAL_US);
         }
     }
 
@@ -211,29 +215,39 @@ void AdcsManager::bdotCycle() {
         this->stopControl();
     }
 
-    sleepAtLeastUs(BDOT_COILS_ON_US);
+    // Coils on for BDOT_COILS_ON_US, or until the run budget runs out
+    const U32 coilsOn = elapsedUs(runStart);
+    U32 coilsOff = coilsOn + BDOT_COILS_ON_US;
+    if (coilsOff > RUN_BUDGET_US) {
+        coilsOff = RUN_BUDGET_US;
+    }
+    sleepUntilUs(runStart, coilsOff);
     this->commandCoils(NO_THROTTLE);
 }
 
-void AdcsManager::bcrossCycle() {
-    Os::RawTime cycleStart;
-    (void)cycleStart.now();
-    while (elapsedUs(cycleStart) < BCROSS_CYCLE_US) {
-        Os::RawTime stepStart;
-        (void)stepStart.now();
+void AdcsManager::bcrossCycle(const Os::RawTime& runStart) {
+    // Step k starts k steps after the run's start, and a step starts only
+    // if it can finish within the run budget. The field is the run's
+    // snapshot; only the rate is refreshed.
+    U32 stepOffset = elapsedUs(runStart);
+    while (stepOffset + BCROSS_STEP_US <= RUN_BUDGET_US) {
+        sleepUntilUs(runStart, stepOffset);
 
         this->m_gyroStatus = this->readGyro(this->m_gyro);
-        // The field is the run's snapshot; only the rate is refreshed.
         const bool sensorsOk =
             (this->m_gyroStatus == AdcsLogic::Status::OK) && (this->m_magStatus == AdcsLogic::Status::OK);
         this->m_dipole = sensorsOk ? AdcsLogic::bcross(this->m_mag, this->m_gyro) : AdcsLogic::ZERO;
         this->allocateAndCommand();
 
-        const U32 stepUs = elapsedUs(stepStart);
-        if (stepUs < BCROSS_STEP_US) {
-            sleepAtLeastUs(BCROSS_STEP_US - stepUs);
+        stepOffset += BCROSS_STEP_US;
+        // A step that overran its slot moves the grid rather than skipping
+        // ahead to catch up.
+        const U32 now = elapsedUs(runStart);
+        if (now > stepOffset) {
+            stepOffset = now;
         }
     }
+    sleepUntilUs(runStart, stepOffset);
     this->commandCoils(NO_THROTTLE);
 }
 
@@ -251,6 +265,11 @@ void AdcsManager::stopControl() {
 }
 
 void AdcsManager::probeCoils() {
+    if (this->m_runsUntilProbe > 0) {
+        this->m_runsUntilProbe--;
+        return;
+    }
+    this->m_runsUntilProbe = COIL_PROBE_INTERVAL_RUNS - 1;
     for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
         const FwIndexType port = static_cast<FwIndexType>(coil);
         if (!this->m_coilAvailable[coil] && this->isConnected_coilThrottle_OutputPort(port)) {
@@ -296,6 +315,13 @@ void AdcsManager::publish(bool sensed, const Os::RawTime& runStart) {
 void AdcsManager::sleepAtLeastUs(U32 microseconds) {
     const U32 milliseconds = (microseconds + 999U) / 1000U;
     (void)Os::Task::delay(Fw::TimeInterval(milliseconds / 1000U, (milliseconds % 1000U) * 1000U));
+}
+
+void AdcsManager::sleepUntilUs(const Os::RawTime& start, U32 offsetUs) {
+    const U32 elapsed = elapsedUs(start);
+    if (elapsed < offsetUs) {
+        sleepAtLeastUs(offsetUs - elapsed);
+    }
 }
 
 U32 AdcsManager::elapsedUs(const Os::RawTime& start) {

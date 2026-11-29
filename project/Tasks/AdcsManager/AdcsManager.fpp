@@ -56,20 +56,24 @@ module project {
     @ Each 1 Hz run reads the magnetometer and the gyroscope, updates the
     @ mode, then runs one blocking control cycle on this thread:
     @
-    @ - B-dot: six magnetometer samples 80 ms apart, the coils on for
-    @   500 ms, then off (about 0.9 s).
+    @ - B-dot: six magnetometer samples exactly 80 ms apart, the coils on
+    @   for 500 ms, then off (about 0.9 s).
     @ - B-cross: the gyroscope re-read and the coils updated every 50 ms
-    @   for 1 s, then off.
+    @   until 950 ms after the tick, then off.
+    @
+    @ Both cycles wait on fixed offsets from the start of the run rather than
+    @ for an interval after each step, so the steps keep their spacing and
+    @ the run always ends before the next tick.
+    @
+    @ A coil counts as available once its driver answers. Every 10 runs the
+    @ task tries each unavailable coil again with a zero throttle, and a coil
+    @ whose command fails is unavailable until it answers again. The
+    @ allocator spreads the dipole over the available coils only. A coil
+    @ port left unconnected is never available.
     @
     @ The satellite state gates the run: STARTUP does nothing, LOW_POWER
     @ skips sensing and control, and DETUMBLING and NOMINAL set the
     @ gyroscope range to 2000 and 125 deg/s.
-    @
-    @ A coil counts as available once its driver answers. Each run tries
-    @ every unavailable coil again with a zero throttle, and a coil whose
-    @ command fails is unavailable until it answers again. The allocator
-    @ spreads the dipole over the available coils only. A coil port left
-    @ unconnected is never available.
     @
     @ Known limitations, until the parts they need exist:
     @ - COIL_EN is not switched: the coils are zeroed, not powered down, in
@@ -83,9 +87,10 @@ module project {
         # Scheduling
         # ----------------------------------------------------------------------
 
-        @ 1 Hz tick from Base.rateGroup_1Hz. `drop`: a B-cross cycle fills
-        @ the whole second, so a tick that arrives while one is still running
-        @ is discarded instead of queuing up behind it.
+        @ 1 Hz tick from Base.rateGroup_1Hz. Every run ends within 950 ms of
+        @ its tick, so a tick never waits behind the previous run. `drop`
+        @ only matters if that fails: ticks then queue, and once the queue is
+        @ full the newest is discarded rather than asserting.
         async input port run: Svc.Sched drop
 
         # ----------------------------------------------------------------------
