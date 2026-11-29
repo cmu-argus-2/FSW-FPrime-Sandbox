@@ -9,6 +9,39 @@
 
 #include "Os/Task.hpp"
 
+#ifdef __ZEPHYR__
+#include <zephyr/kernel.h>
+#include <zephyr/sys/mem_stats.h>
+// Defined in Zephyr's common libc (lib/libc/common/source/stdlib/malloc.c),
+// declared in a header that is not on the application include path.
+extern "C" int malloc_runtime_stats_get(struct sys_memory_stats* stats);
+
+namespace {
+// Smallest unused stack among the F Prime task threads. Only stacks of the
+// task size are counted, so the tiny idle and ISR stacks don't dominate.
+void minTaskStackCallback(const struct k_thread* thread, void* userData) {
+    if (thread->stack_info.size != CONFIG_DYNAMIC_THREAD_STACK_SIZE) {
+        return;
+    }
+    size_t unused = 0;
+    if (k_thread_stack_space_get(thread, &unused) == 0) {
+        size_t* minUnused = static_cast<size_t*>(userData);
+        if (unused < *minUnused) {
+            *minUnused = unused;
+        }
+    }
+}
+
+// Adds a thread's deepest stack use since boot to the running total.
+void stackPeakSumCallback(const struct k_thread* thread, void* userData) {
+    size_t unused = 0;
+    if (k_thread_stack_space_get(thread, &unused) == 0) {
+        *static_cast<size_t*>(userData) += thread->stack_info.size - unused;
+    }
+}
+}  // namespace
+#endif
+
 namespace project {
 
 // This project builds as C++14, where a `static constexpr` member that is
@@ -388,6 +421,36 @@ void AdcsManager::publish(bool sensed, const Os::RawTime& runStart) {
     this->tlmWrite_CoilsAvailable(available);
     this->tlmWrite_CoilsPowered(this->m_coilsPowered);
     this->tlmWrite_CycleTimeUs(elapsedUs(runStart));
+    this->publishMemoryStats();
+}
+
+void AdcsManager::publishMemoryStats() {
+#ifdef __ZEPHYR__
+#if defined(CONFIG_SYS_HEAP_RUNTIME_STATS)
+    struct sys_memory_stats heap;
+    if (malloc_runtime_stats_get(&heap) == 0) {
+        this->tlmWrite_HeapAllocatedBytes(static_cast<U32>(heap.allocated_bytes));
+        this->tlmWrite_HeapFreeBytes(static_cast<U32>(heap.free_bytes));
+        this->tlmWrite_HeapPeakBytes(static_cast<U32>(heap.max_allocated_bytes));
+    }
+#endif
+#if defined(CONFIG_INIT_STACKS) && defined(CONFIG_THREAD_STACK_INFO)
+    size_t unused = 0;
+    if (k_thread_stack_space_get(k_current_get(), &unused) == 0) {
+        this->tlmWrite_AdcsStackUnusedBytes(static_cast<U32>(unused));
+    }
+#if defined(CONFIG_THREAD_MONITOR)
+    size_t minUnused = SIZE_MAX;
+    k_thread_foreach_unlocked(minTaskStackCallback, &minUnused);
+    if (minUnused != SIZE_MAX) {
+        this->tlmWrite_MinTaskStackUnusedBytes(static_cast<U32>(minUnused));
+    }
+    size_t peakSum = 0;
+    k_thread_foreach_unlocked(stackPeakSumCallback, &peakSum);
+    this->tlmWrite_AllStacksPeakBytes(static_cast<U32>(peakSum));
+#endif
+#endif
+#endif
 }
 
 void AdcsManager::sleepAtLeastUs(U32 microseconds) {

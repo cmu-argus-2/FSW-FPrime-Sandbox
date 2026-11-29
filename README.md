@@ -25,6 +25,10 @@ project/
     Argus/         the flight image: every subsystem
     EpsBench/      Base + Ground + Board + Eps only
     AdcsBench/     Base + Ground + Board + Adcs only
+    AdcsMin/       Base + the ADCS task and its drivers only, for measuring ADCS
+    EpsAdcsMin/    Base + the EPS and ADCS tasks and their drivers, measured together
+scripts/
+  ram_report.py    flash and RAM by owner (tasks, Base, Ground, platform)
 ```
 
 Each layer has one job:
@@ -223,6 +227,41 @@ Notes:
   on the board.
 - Pass the dictionary from the build tree, as shown. A stale copy under `build-artifacts/`
   may carry outdated component IDs, in which case nothing decodes.
+
+## Measuring the EPS and ADCS tasks
+
+`EpsAdcsMin` is the image for comparing the EPS and ADCS tasks, running together, with the
+other ports. It runs both tasks and the drivers they use on `Base` alone: one 1 Hz rate
+group, time, and a one-way downlink of events and telemetry. The wiring is `Argus`'s,
+without `Ground` and the light sensors (which the ADCS task does not use). It has no uplink,
+so it cannot be commanded: ADCS runs DETUMBLING with B-dot, as it starts up (use `Argus` to
+command it). Its telemetry packetizer is sized to exactly its two packets, its thread pool to
+its six threads, and it turns on Zephyr's heap and stack statistics
+(`project/Deployments/EpsAdcsMin/deployment.cmake`). `AdcsMin` is the same for the ADCS task
+alone.
+
+```bash
+fprime-util generate zephyr --build-cache build-fprime-zephyr-EpsAdcsMin -DARGUS_DEPLOYMENT=EpsAdcsMin
+fprime-util build zephyr --build-cache build-fprime-zephyr-EpsAdcsMin
+python3 scripts/ram_report.py build-fprime-zephyr-EpsAdcsMin
+```
+
+The report gives flash and static RAM, each split into the ADCS task (the task, the IMU,
+the coil drivers and COIL_EN), the EPS task (the task, power monitors, fuel gauge and
+heaters), F´ overhead and the platform. RAM is split by instance, with each thread's stack
+counted against its owner; flash by type, as one copy of a component's code serves all its
+instances. Static RAM counts every stack at its full reserved size and leaves out the heap,
+where F´ allocates its queues at boot. To get the peak RAM actually used, flash the image
+with the EPS board connected, let it run for a few minutes (rotate the board so the ADCS
+control cycles run), read the memory channels from the GDS (`HeapPeakBytes`,
+`AllStacksPeakBytes`, `AdcsStackUnusedBytes`), and pass them in:
+
+```bash
+python3 scripts/ram_report.py build-fprime-zephyr-EpsAdcsMin \
+  --heap-peak <HeapPeakBytes> --stacks-peak <AllStacksPeakBytes> --adcs-stack-unused <AdcsStackUnusedBytes>
+```
+
+The `BENCH,...` lines it prints use the same format as the Rust port's `mem.sh`.
 
 ## RP2350 configuration notes
 
