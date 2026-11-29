@@ -75,9 +75,14 @@ module project {
     @ skips sensing and control, and DETUMBLING and NOMINAL set the
     @ gyroscope range to 2000 and 125 deg/s.
     @
+    @ The task owns COIL_EN, the supply of all six coil drivers. It zeroes
+    @ the coils and switches the supply off in LOW_POWER and while control
+    @ is off (ACS_OFF, VF_TUMBLING), and switches it back on before a
+    @ control cycle. The drivers are told each time, as they lose their
+    @ registers with their supply; once it is back on, every coil is tried
+    @ again at once.
+    @
     @ Known limitations, until the parts they need exist:
-    @ - COIL_EN is not switched: the coils are zeroed, not powered down, in
-    @   LOW_POWER and while control is off.
     @ - The satellite state and the controller are set by command rather
     @   than by the state manager and persistent storage.
     @ - The magnetometer is used uncalibrated (zero bias, unit scale).
@@ -118,6 +123,12 @@ module project {
 
         @ One per coil, in CoilThrottles order: XP, XM, YP, YM, ZP, ZM
         output port coilThrottle: [6] project.CoilThrottleSet
+
+        @ COIL_EN, the supply of all six coil drivers
+        output port coilPower: Drv.GpioWrite
+
+        @ Tell each coil driver when COIL_EN changes, in the same order
+        output port coilPowerState: [6] project.CoilPowerState
 
         # ----------------------------------------------------------------------
         # Commands
@@ -173,6 +184,9 @@ module project {
         @ Coils the run's allocation could use
         telemetry CoilsAvailable: CoilAvailability
 
+        @ Whether COIL_EN is on
+        telemetry CoilsPowered: bool
+
         @ Time the run took, from the tick to the end of the control cycle,
         @ in microseconds
         telemetry CycleTimeUs: U32
@@ -188,6 +202,22 @@ module project {
         ) \
             severity activity high \
             format "ADCS mode {} -> {}"
+
+        @ COIL_EN was switched.
+        event CoilPowerSwitched(
+            powered: bool @< Whether the coil supply is now on
+        ) \
+            severity activity low \
+            format "ADCS coil supply on: {}"
+
+        @ COIL_EN could not be switched; the supply stays as it was.
+        event CoilPowerFailed(
+            powered: bool @< The state that was asked for
+            status: Drv.GpioStatus @< What the GPIO driver returned
+        ) \
+            severity warning high \
+            format "ADCS could not switch the coil supply to {}: {}" \
+            throttle 5
 
         @ SET_CONTROLLER was accepted.
         event ControllerSet(

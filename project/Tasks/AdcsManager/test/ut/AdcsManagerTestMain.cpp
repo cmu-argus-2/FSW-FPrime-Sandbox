@@ -75,6 +75,16 @@ TEST(AdcsManager, CoilDropsOutAndRecovers) {
     tester.testCoilDropsOutAndRecovers();
 }
 
+TEST(AdcsManager, LowPowerCutsCoilPower) {
+    project::AdcsManagerTester tester;
+    tester.testLowPowerCutsCoilPower();
+}
+
+TEST(AdcsManager, ControlOffCutsCoilPower) {
+    project::AdcsManagerTester tester;
+    tester.testControlOffCutsCoilPower();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

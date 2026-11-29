@@ -82,6 +82,15 @@ module Argus {
       Adcs.adcsManager.coilThrottle[4] -> Eps.coilZp.setThrottle
       Adcs.adcsManager.coilThrottle[5] -> Eps.coilZm.setThrottle
 
+      # The ADCS task switches COIL_EN and tells each driver when it does
+      Adcs.adcsManager.coilPower -> Eps.coilEnGpio.gpioWrite
+      Adcs.adcsManager.coilPowerState[0] -> Eps.coilXp.powerState
+      Adcs.adcsManager.coilPowerState[1] -> Eps.coilXm.powerState
+      Adcs.adcsManager.coilPowerState[2] -> Eps.coilYp.powerState
+      Adcs.adcsManager.coilPowerState[3] -> Eps.coilYm.powerState
+      Adcs.adcsManager.coilPowerState[4] -> Eps.coilZp.powerState
+      Adcs.adcsManager.coilPowerState[5] -> Eps.coilZm.powerState
+
       # The light sensors are not wired: the ADCS task does not use them yet.
     }
 

@@ -19,6 +19,7 @@ constexpr U32 AdcsManager::MAG_SAMPLE_INTERVAL_US;
 constexpr U32 AdcsManager::BDOT_COILS_ON_US;
 constexpr U32 AdcsManager::BCROSS_STEP_US;
 constexpr U32 AdcsManager::COIL_PROBE_INTERVAL_RUNS;
+constexpr U32 AdcsManager::COIL_POWER_UP_US;
 
 namespace {
 
@@ -69,7 +70,8 @@ AdcsManager::AdcsManager(const char* const compName)
       m_dipole(AdcsLogic::ZERO),
       m_throttle{},
       m_coilAvailable{},
-      m_runsUntilProbe(0) {}
+      m_runsUntilProbe(0),
+      m_coilsPowered(true) {}
 
 AdcsManager::~AdcsManager() {}
 
@@ -91,10 +93,9 @@ void AdcsManager::run_handler(FwIndexType portNum, U32 context) {
         return;
     }
 
-    this->probeCoils();
-
     if (this->m_satState == project::SatelliteState::LOW_POWER) {
         this->stopControl();
+        this->setCoilPower(false);
         this->publish(false, runStart);
         return;
     }
@@ -108,10 +109,15 @@ void AdcsManager::run_handler(FwIndexType portNum, U32 context) {
 
     if (this->m_mode == AdcsLogic::Mode::ACS_OFF || this->m_mode == AdcsLogic::Mode::VF_TUMBLING) {
         this->stopControl();
-    } else if (this->m_controller == AdcsLogic::Controller::BDOT) {
-        this->bdotCycle(runStart);
+        this->setCoilPower(false);
     } else {
-        this->bcrossCycle(runStart);
+        this->setCoilPower(true);
+        this->probeCoils();
+        if (this->m_controller == AdcsLogic::Controller::BDOT) {
+            this->bdotCycle(runStart);
+        } else {
+            this->bcrossCycle(runStart);
+        }
     }
 
     this->publish(true, runStart);
@@ -278,6 +284,48 @@ void AdcsManager::probeCoils() {
     }
 }
 
+void AdcsManager::setCoilPower(bool powered) {
+    if (powered == this->m_coilsPowered || !this->isConnected_coilPower_OutputPort(0)) {
+        return;
+    }
+
+    if (!powered) {
+        // Drivers first, so nothing reaches for a chip as it powers down
+        this->reportCoilPower(false);
+        const Drv::GpioStatus status = this->coilPower_out(0, Fw::Logic::LOW);
+        if (status != Drv::GpioStatus::OP_OK) {
+            this->reportCoilPower(true);
+            this->log_WARNING_HI_CoilPowerFailed(false, status);
+            return;
+        }
+        for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+            this->m_coilAvailable[coil] = false;
+        }
+    } else {
+        const Drv::GpioStatus status = this->coilPower_out(0, Fw::Logic::HIGH);
+        if (status != Drv::GpioStatus::OP_OK) {
+            this->log_WARNING_HI_CoilPowerFailed(true, status);
+            return;
+        }
+        sleepAtLeastUs(COIL_POWER_UP_US);
+        this->reportCoilPower(true);
+        this->m_runsUntilProbe = 0;
+    }
+
+    this->m_coilsPowered = powered;
+    this->log_WARNING_HI_CoilPowerFailed_ThrottleClear();
+    this->log_ACTIVITY_LO_CoilPowerSwitched(powered);
+}
+
+void AdcsManager::reportCoilPower(bool powered) {
+    for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
+        const FwIndexType port = static_cast<FwIndexType>(coil);
+        if (this->isConnected_coilPowerState_OutputPort(port)) {
+            this->coilPowerState_out(port, powered);
+        }
+    }
+}
+
 void AdcsManager::commandCoils(const F32 throttle[AdcsLogic::COIL_COUNT]) {
     for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
         if (this->m_coilAvailable[coil]) {
@@ -309,6 +357,7 @@ void AdcsManager::publish(bool sensed, const Os::RawTime& runStart) {
         available[coil] = this->m_coilAvailable[coil];
     }
     this->tlmWrite_CoilsAvailable(available);
+    this->tlmWrite_CoilsPowered(this->m_coilsPowered);
     this->tlmWrite_CycleTimeUs(elapsedUs(runStart));
 }
 

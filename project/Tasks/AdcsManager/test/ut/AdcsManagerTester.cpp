@@ -298,46 +298,96 @@ void AdcsManagerTester::testMissingCoilLeftOut() {
     EXPECT_EQ(this->m_coilCalls[1], 1U);
     EXPECT_FLOAT_EQ(this->m_coilLargest[0], expected[0]);
 
-    // It is tried again on the 10th run after, not before. LOW_POWER keeps
-    // those runs short.
-    this->setState(project::SatelliteState::LOW_POWER);
-    for (U32 run = 1; run < AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
-        this->runOnce();
-    }
-    EXPECT_EQ(this->m_coilCalls[1], 1U);
+    // Not tried again on the next run: probes come every 10 runs
+    // (testCoilDropsOutAndRecovers checks the 10th)
     this->runOnce();
-    EXPECT_EQ(this->m_coilCalls[1], 2U);
+    EXPECT_EQ(this->m_coilCalls[1], 1U);
 }
 
 void AdcsManagerTester::testCoilDropsOutAndRecovers() {
-    // LOW_POWER keeps each run short: a probe and one zero command per coil
-    this->setState(project::SatelliteState::LOW_POWER);
+    // B-dot runs, with control on throughout. Run 1: the probe, the command
+    // and the switch-off.
     this->runOnce();
     ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
-    EXPECT_EQ(this->m_coilCalls[4], 2U);
+    EXPECT_EQ(this->m_coilCalls[4], 3U);
 
-    // ZP stops answering: its command fails and it drops out
+    // Run 2: ZP stops answering; its command fails and it drops out
     this->clearHistory();
     this->m_coilPresent[4] = false;
     this->runOnce();
     const bool withoutZp[AdcsLogic::COIL_COUNT] = {true, true, true, true, false, true};
     ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
+    EXPECT_EQ(this->m_coilCalls[4], 4U);
 
-    // While absent it is not commanded, and it answers again before the
-    // next probe: still unavailable until that probe
+    // Runs 3-10: it answers again, but is neither commanded nor tried
+    // until the next probe
     this->m_coilPresent[4] = true;
-    for (U32 run = 2; run < AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
+    for (U32 run = 3; run <= AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
         this->clearHistory();
         this->runOnce();
         ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
     }
-    EXPECT_EQ(this->m_coilCalls[4], 3U);
+    EXPECT_EQ(this->m_coilCalls[4], 4U);
 
-    // The 10th run's probe brings it back
+    // Run 11's probe brings it back, and it is commanded in that same run
     this->clearHistory();
     this->runOnce();
     ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
-    EXPECT_EQ(this->m_coilCalls[4], 5U);  // the probe and the zero command
+    EXPECT_EQ(this->m_coilCalls[4], 7U);
+}
+
+void AdcsManagerTester::testLowPowerCutsCoilPower() {
+    this->setState(project::SatelliteState::LOW_POWER);
+    this->runOnce();
+
+    // No coil had answered yet, so nothing to zero: the drivers are told,
+    // then the supply is cut
+    EXPECT_EQ(this->m_coilSequence, "ffffffL");
+    ASSERT_TLM_CoilsPowered(0, false);
+    ASSERT_EVENTS_CoilPowerSwitched_SIZE(1);
+    ASSERT_EVENTS_CoilPowerSwitched(0, false);
+
+    // Staying in LOW_POWER switches nothing
+    this->m_coilSequence.clear();
+    this->clearHistory();
+    this->runOnce();
+    EXPECT_EQ(this->m_coilSequence, "");
+
+    // Back to detumbling: the supply comes on, then the drivers are told,
+    // then every coil is tried at once and commanded
+    this->setState(project::SatelliteState::DETUMBLING);
+    this->m_coilSequence.clear();
+    this->runOnce();
+    ASSERT_GE(this->m_coilSequence.size(), 13U);
+    EXPECT_EQ(this->m_coilSequence.substr(0, 7), "Hnnnnnn");
+    EXPECT_EQ(this->m_coilSequence.substr(7, 6), "cccccc");
+    ASSERT_TLM_CoilsPowered(0, true);
+    ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
+    ASSERT_EVENTS_CoilPowerSwitched(0, true);
+}
+
+void AdcsManagerTester::testControlOffCutsCoilPower() {
+    // A B-dot run with every coil answering; the supply was already on
+    this->runOnce();
+    EXPECT_EQ(this->m_coilSequence.find_first_of("HL"), std::string::npos);
+    ASSERT_TLM_CoilsPowered(0, true);
+
+    // A fast spin moves STABLE to TUMBLING, with control still on, and the
+    // next run to VF_TUMBLING, which turns control off: zero every coil,
+    // tell the drivers, then cut the supply
+    this->m_gyroValue = VERY_FAST_RATE;
+    this->runOnce();
+    this->m_coilSequence.clear();
+    this->clearHistory();
+    this->runOnce();
+    ASSERT_TLM_Mode(0, project::AdcsMode::VF_TUMBLING);
+    EXPECT_EQ(this->m_coilSequence, "ccccccffffffL");
+    for (U32 coil = 0; coil < COILS; coil++) {
+        EXPECT_EQ(this->m_coilLast[coil], 0.0F) << "coil " << coil;
+    }
+    const bool none[AdcsLogic::COIL_COUNT] = {false, false, false, false, false, false};
+    ASSERT_TLM_CoilsAvailable(0, toTlm(none));
+    ASSERT_TLM_CoilsPowered(0, false);
 }
 
 // ----------------------------------------------------------------------
@@ -392,6 +442,7 @@ Drv::I2cStatus AdcsManagerTester::from_coilThrottle_handler(FwIndexType portNum,
     EXPECT_LT(portNum, static_cast<FwIndexType>(COILS));
     const U32 coil = static_cast<U32>(portNum);
     this->m_coilCalls[coil]++;
+    this->m_coilSequence += 'c';
     if (!this->m_coilPresent[coil]) {
         return Drv::I2cStatus::I2C_ADDRESS_ERR;
     }
@@ -400,6 +451,15 @@ Drv::I2cStatus AdcsManagerTester::from_coilThrottle_handler(FwIndexType portNum,
         this->m_coilLargest[coil] = value;
     }
     return Drv::I2cStatus::I2C_OK;
+}
+
+Drv::GpioStatus AdcsManagerTester::from_coilPower_handler(FwIndexType portNum, const Fw::Logic& state) {
+    this->m_coilSequence += (state == Fw::Logic::HIGH) ? 'H' : 'L';
+    return Drv::GpioStatus::OP_OK;
+}
+
+void AdcsManagerTester::from_coilPowerState_handler(FwIndexType portNum, bool powered) {
+    this->m_coilSequence += powered ? 'n' : 'f';
 }
 
 // ----------------------------------------------------------------------

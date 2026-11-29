@@ -107,9 +107,10 @@ module Eps {
   instance fuelGauge: project.MAX17205 base id BASE_ID + 0x0A000
 
   # Torque coils. COIL_EN powers all six DRV8235s and has no boot hog, so it
-  # is driven high here, as argus_v4.py does at import. The drivers' own
-  # register setup waits for their first read on the EPS thread, by which
-  # time the chips are powered. Addresses repeat across the two buses: the
+  # is driven high here, as argus_v4.py does at import. From then on the ADCS
+  # task switches it, where a deployment wires it (Argus), and tells the
+  # drivers each time. The drivers' own register setup waits for their first
+  # access, by which time the chips are powered. Addresses repeat across the two buses: the
   # minus faces are on I2C0 and the plus faces on I2C1 (argus_v4.py).
 
   @ COIL_EN, GPIO1

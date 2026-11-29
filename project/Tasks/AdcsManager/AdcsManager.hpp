@@ -44,6 +44,11 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! as a bus with no chip on it can take hundreds of ms to time out.
     static constexpr U32 COIL_PROBE_INTERVAL_RUNS = 10;
 
+    //! Wait between switching COIL_EN on and the first access to the coil
+    //! drivers, for their supply and logic to come up. A conservative
+    //! margin, short against the run budget.
+    static constexpr U32 COIL_POWER_UP_US = 10000;
+
     explicit AdcsManager(const char* const compName);
     ~AdcsManager() override;
 
@@ -99,6 +104,17 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! becomes unavailable.
     void commandCoils(const F32 throttle[AdcsLogic::COIL_COUNT]);
 
+    //! Switch COIL_EN, if it is connected and not already in that state.
+    //! Off: the drivers are told first, then the supply is cut, and every
+    //! coil becomes unavailable. On: the supply is switched on, the drivers
+    //! are told once it has had COIL_POWER_UP_US to come up, and every coil
+    //! is tried on the next probe, which is made due at once. The caller
+    //! zeroes the coils before switching them off.
+    void setCoilPower(bool powered);
+
+    //! Tell every connected coil driver whether COIL_EN is on.
+    void reportCoilPower(bool powered);
+
     //! Publish this run's telemetry. `sensed` is false when the run skipped
     //! the sensors (LOW_POWER), so their channels are left unchanged.
     void publish(bool sensed, const Os::RawTime& runStart);
@@ -140,6 +156,9 @@ class AdcsManager final : public AdcsManagerComponentBase {
 
     //! Runs left before unavailable coils are tried again
     U32 m_runsUntilProbe;
+
+    //! Whether COIL_EN is on. The subtopology drives it high at boot.
+    bool m_coilsPowered;
 };
 
 }  // namespace project

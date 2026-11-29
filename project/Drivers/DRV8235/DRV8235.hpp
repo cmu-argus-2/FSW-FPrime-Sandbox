@@ -25,6 +25,7 @@ class DRV8235 final : public DRV8235ComponentBase {
 
     Drv::I2cStatus read_handler(FwIndexType portNum, project::PowerSample& sample) override;
     Drv::I2cStatus setThrottle_handler(FwIndexType portNum, F32 value) override;
+    void powerState_handler(FwIndexType portNum, bool powered) override;
     void poll_handler(FwIndexType portNum, U32 context) override;
     void SET_THROTTLE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, F32 value) override;
 
@@ -50,7 +51,8 @@ class DRV8235 final : public DRV8235ComponentBase {
 
     U32 m_address = 0;
     bool m_configured = false;   //!< configure() accepted an address
-    bool m_initialized = false;  //!< INIT_SEQUENCE ran since the last bus failure
+    bool m_initialized = false;  //!< INIT_SEQUENCE ran since the last bus failure or power-off
+    bool m_powered = true;       //!< COIL_EN is on, as far as powerState has said
 };
 
 }  // namespace project
