@@ -70,9 +70,19 @@ TEST(AdcsManager, LeavesMissingCoilOut) {
     tester.testMissingCoilLeftOut();
 }
 
-TEST(AdcsManager, CoilDropsOutAndRecovers) {
+TEST(AdcsManager, RetriesMissingCoilEveryTenRuns) {
     project::AdcsManagerTester tester;
-    tester.testCoilDropsOutAndRecovers();
+    tester.testMissingCoilRetriedEveryTenRuns();
+}
+
+TEST(AdcsManager, RetriesFailedZero) {
+    project::AdcsManagerTester tester;
+    tester.testFailedZeroIsRetried();
+}
+
+TEST(AdcsManager, SlowProbeSkipsBdot) {
+    project::AdcsManagerTester tester;
+    tester.testSlowProbeSkipsBdot();
 }
 
 TEST(AdcsManager, LowPowerCutsCoilPower) {

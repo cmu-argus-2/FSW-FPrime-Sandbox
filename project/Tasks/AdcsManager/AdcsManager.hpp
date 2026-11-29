@@ -100,8 +100,9 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! ones that answer available.
     void probeCoils();
 
-    //! Send each available coil its throttle. A coil whose command fails
-    //! becomes unavailable.
+    //! Send each available coil its throttle, and a zero to any coil that
+    //! may still be driving. A coil whose command fails becomes unavailable;
+    //! one that answers becomes available.
     void commandCoils(const F32 throttle[AdcsLogic::COIL_COUNT]);
 
     //! Switch COIL_EN, if it is connected and not already in that state.
@@ -153,6 +154,11 @@ class AdcsManager final : public AdcsManagerComponentBase {
 
     //! Which coils answered their last command
     bool m_coilAvailable[AdcsLogic::COIL_COUNT];
+
+    //! Which coils may still be driving: sent a non-zero throttle, and no
+    //! zero has got through since. Such a coil is sent zeros even while
+    //! unavailable.
+    bool m_coilMaybeOn[AdcsLogic::COIL_COUNT];
 
     //! Runs left before unavailable coils are tried again
     U32 m_runsUntilProbe;

@@ -6,6 +6,7 @@
 #include "AdcsManagerTester.hpp"
 
 #include "Os/RawTime.hpp"
+#include "Os/Task.hpp"
 
 namespace project {
 
@@ -33,6 +34,7 @@ const project::ImuVector VERY_FAST_RATE(2.0F, 2.0F, 2.0F);  // 3.46 rad/s
 
 const F32 NO_THROTTLE[AdcsLogic::COIL_COUNT] = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
 const bool ALL_COILS[AdcsLogic::COIL_COUNT] = {true, true, true, true, true, true};
+const bool MISSING_XM[AdcsLogic::COIL_COUNT] = {true, false, true, true, true, true};
 
 project::CoilThrottles toTlm(const F32 throttle[AdcsLogic::COIL_COUNT]) {
     project::CoilThrottles out;
@@ -304,36 +306,68 @@ void AdcsManagerTester::testMissingCoilLeftOut() {
     EXPECT_EQ(this->m_coilCalls[1], 1U);
 }
 
-void AdcsManagerTester::testCoilDropsOutAndRecovers() {
-    // B-dot runs, with control on throughout. Run 1: the probe, the command
-    // and the switch-off.
+void AdcsManagerTester::testMissingCoilRetriedEveryTenRuns() {
+    // XM never answers at first. B-dot runs, with control on throughout.
+    this->m_coilPresent[1] = false;
     this->runOnce();
-    ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
-    EXPECT_EQ(this->m_coilCalls[4], 3U);
+    EXPECT_EQ(this->m_coilCalls[1], 1U);  // the probe
 
-    // Run 2: ZP stops answering; its command fails and it drops out
-    this->clearHistory();
-    this->m_coilPresent[4] = false;
-    this->runOnce();
-    const bool withoutZp[AdcsLogic::COIL_COUNT] = {true, true, true, true, false, true};
-    ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
-    EXPECT_EQ(this->m_coilCalls[4], 4U);
-
-    // Runs 3-10: it answers again, but is neither commanded nor tried
-    // until the next probe
-    this->m_coilPresent[4] = true;
-    for (U32 run = 3; run <= AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
+    // Runs 2-10: not tried, even once it answers again from run 5
+    for (U32 run = 2; run <= AdcsManager::COIL_PROBE_INTERVAL_RUNS; run++) {
+        if (run == 5) {
+            this->m_coilPresent[1] = true;
+        }
         this->clearHistory();
         this->runOnce();
-        ASSERT_TLM_CoilsAvailable(0, toTlm(withoutZp));
+        ASSERT_TLM_CoilsAvailable(0, toTlm(MISSING_XM));
     }
-    EXPECT_EQ(this->m_coilCalls[4], 4U);
+    EXPECT_EQ(this->m_coilCalls[1], 1U);
 
     // Run 11's probe brings it back, and it is commanded in that same run
     this->clearHistory();
     this->runOnce();
     ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
-    EXPECT_EQ(this->m_coilCalls[4], 7U);
+    EXPECT_EQ(this->m_coilCalls[1], 4U);  // the probe, the command, the switch-off
+}
+
+void AdcsManagerTester::testFailedZeroIsRetried() {
+    this->runOnce();
+    ASSERT_NE(this->m_coilLargest[0], 0.0F);
+
+    // Run 2: XP takes its command, but the switch-off at the end fails, so
+    // it is left driving and marked unavailable
+    this->m_coilFailZeros[0] = 1;
+    this->clearHistory();
+    this->runOnce();
+    EXPECT_NE(this->m_coilLast[0], 0.0F);
+    const bool withoutXp[AdcsLogic::COIL_COUNT] = {false, true, true, true, true, true};
+    ASSERT_TLM_CoilsAvailable(0, toTlm(withoutXp));
+
+    // Run 3: no probe is due, but XP may still be driving, so the first
+    // command of the run sends it a zero; that gets through, and XP is back
+    const U32 before = this->m_coilCalls[0];
+    this->clearHistory();
+    this->runOnce();
+    EXPECT_GT(this->m_coilCalls[0], before);
+    EXPECT_EQ(this->m_coilLast[0], 0.0F);
+    ASSERT_TLM_CoilsAvailable(0, toTlm(ALL_COILS));
+}
+
+void AdcsManagerTester::testSlowProbeSkipsBdot() {
+    // Every coil absent, each taking 120 ms to fail: the probe uses more
+    // than the 550 ms the six samples can start within
+    for (U32 coil = 0; coil < COILS; coil++) {
+        this->m_coilPresent[coil] = false;
+    }
+    this->m_absentCoilDelayUs = 120000;
+
+    const U32 elapsed = this->runOnce();
+
+    // The cycle was skipped and the run still ended inside its budget
+    EXPECT_EQ(this->m_magReads, 1U);  // the snapshot only
+    EXPECT_LT(elapsed, AdcsManager::RUN_BUDGET_US + SCHEDULING_SLACK_US);
+    ASSERT_TLM_Dipole(0, project::AdcsDipole({0.0F, 0.0F, 0.0F}));
+    ASSERT_TLM_Mode(0, project::AdcsMode::STABLE);
 }
 
 void AdcsManagerTester::testLowPowerCutsCoilPower() {
@@ -444,6 +478,13 @@ Drv::I2cStatus AdcsManagerTester::from_coilThrottle_handler(FwIndexType portNum,
     this->m_coilCalls[coil]++;
     this->m_coilSequence += 'c';
     if (!this->m_coilPresent[coil]) {
+        if (this->m_absentCoilDelayUs > 0) {
+            (void)Os::Task::delay(Fw::TimeInterval(0, this->m_absentCoilDelayUs));
+        }
+        return Drv::I2cStatus::I2C_ADDRESS_ERR;
+    }
+    if (value == 0.0F && this->m_coilFailZeros[coil] > 0) {
+        this->m_coilFailZeros[coil]--;
         return Drv::I2cStatus::I2C_ADDRESS_ERR;
     }
     this->m_coilLast[coil] = value;

@@ -65,8 +65,14 @@ class AdcsManagerTester final : public AdcsManagerGTestBase {
     //! An absent coil is left out of the allocation and tried every 10 runs.
     void testMissingCoilLeftOut();
 
-    //! A coil whose command fails drops out, and returns once it answers.
-    void testCoilDropsOutAndRecovers();
+    //! A coil that never answered is tried again every 10 runs.
+    void testMissingCoilRetriedEveryTenRuns();
+
+    //! A coil whose zero fails is sent zeros until one gets through.
+    void testFailedZeroIsRetried();
+
+    //! A probe that eats the run budget skips that run's B-dot cycle.
+    void testSlowProbeSkipsBdot();
 
     //! LOW_POWER cuts COIL_EN; the next control run switches it back on.
     void testLowPowerCutsCoilPower();
@@ -134,9 +140,11 @@ class AdcsManagerTester final : public AdcsManagerGTestBase {
 
     static constexpr U32 COILS = AdcsLogic::COIL_COUNT;
     bool m_coilPresent[COILS] = {true, true, true, true, true, true};
-    U32 m_coilCalls[COILS] = {};    //!< Every call, answered or not
-    F32 m_coilLast[COILS] = {};     //!< Last throttle an answering coil got
-    F32 m_coilLargest[COILS] = {};  //!< Largest-magnitude throttle it got
+    U32 m_coilCalls[COILS] = {};      //!< Every call, answered or not
+    F32 m_coilLast[COILS] = {};       //!< Last throttle an answering coil got
+    F32 m_coilLargest[COILS] = {};    //!< Largest-magnitude throttle it got
+    U32 m_coilFailZeros[COILS] = {};  //!< Zero commands still to fail, per coil
+    U32 m_absentCoilDelayUs = 0;      //!< How long an absent coil takes to fail
 
     //! Coil traffic in order: 'c' a throttle command to any coil, 'H'/'L'
     //! COIL_EN switched high/low, 'n'/'f' a driver told on/off

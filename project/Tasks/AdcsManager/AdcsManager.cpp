@@ -70,6 +70,7 @@ AdcsManager::AdcsManager(const char* const compName)
       m_dipole(AdcsLogic::ZERO),
       m_throttle{},
       m_coilAvailable{},
+      m_coilMaybeOn{},
       m_runsUntilProbe(0),
       m_coilsPowered(true) {}
 
@@ -188,6 +189,16 @@ void AdcsManager::updateMode() {
 }
 
 void AdcsManager::bdotCycle(const Os::RawTime& runStart) {
+    // The six samples need SAMPLE_SPAN_US. If the run has already used too
+    // much of its budget to fit them (a slow coil probe, say), this run's
+    // cycle is skipped, coils off, rather than ending late and delaying the
+    // next run.
+    constexpr U32 SAMPLE_SPAN_US = (AdcsLogic::BDOT_SAMPLES - 1) * MAG_SAMPLE_INTERVAL_US;
+    if (elapsedUs(runStart) > RUN_BUDGET_US - SAMPLE_SPAN_US) {
+        this->stopControl();
+        return;
+    }
+
     // Samples are taken on a fixed grid from the first, so their spacing is
     // the one the derivative assumes, whatever each read takes. Only samples
     // that pass the plausibility check are kept; the control law needs all
@@ -222,11 +233,10 @@ void AdcsManager::bdotCycle(const Os::RawTime& runStart) {
     }
 
     // Coils on for BDOT_COILS_ON_US, or until the run budget runs out
+    // Compared without adding, so a clock failure (elapsed at its maximum)
+    // cannot wrap around
     const U32 coilsOn = elapsedUs(runStart);
-    U32 coilsOff = coilsOn + BDOT_COILS_ON_US;
-    if (coilsOff > RUN_BUDGET_US) {
-        coilsOff = RUN_BUDGET_US;
-    }
+    const U32 coilsOff = (coilsOn < RUN_BUDGET_US - BDOT_COILS_ON_US) ? coilsOn + BDOT_COILS_ON_US : RUN_BUDGET_US;
     sleepUntilUs(runStart, coilsOff);
     this->commandCoils(NO_THROTTLE);
 }
@@ -234,9 +244,11 @@ void AdcsManager::bdotCycle(const Os::RawTime& runStart) {
 void AdcsManager::bcrossCycle(const Os::RawTime& runStart) {
     // Step k starts k steps after the run's start, and a step starts only
     // if it can finish within the run budget. The field is the run's
-    // snapshot; only the rate is refreshed.
+    // snapshot; only the rate is refreshed. The budget check subtracts
+    // rather than adds, so a clock failure (elapsed at its maximum) ends
+    // the loop instead of wrapping around.
     U32 stepOffset = elapsedUs(runStart);
-    while (stepOffset + BCROSS_STEP_US <= RUN_BUDGET_US) {
+    while (stepOffset <= RUN_BUDGET_US - BCROSS_STEP_US) {
         sleepUntilUs(runStart, stepOffset);
 
         this->m_gyroStatus = this->readGyro(this->m_gyro);
@@ -280,6 +292,9 @@ void AdcsManager::probeCoils() {
         const FwIndexType port = static_cast<FwIndexType>(coil);
         if (!this->m_coilAvailable[coil] && this->isConnected_coilThrottle_OutputPort(port)) {
             this->m_coilAvailable[coil] = (this->coilThrottle_out(port, 0.0F) == Drv::I2cStatus::I2C_OK);
+            if (this->m_coilAvailable[coil]) {
+                this->m_coilMaybeOn[coil] = false;
+            }
         }
     }
 }
@@ -300,6 +315,7 @@ void AdcsManager::setCoilPower(bool powered) {
         }
         for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
             this->m_coilAvailable[coil] = false;
+            this->m_coilMaybeOn[coil] = false;  // nothing is driven without a supply
         }
     } else {
         const Drv::GpioStatus status = this->coilPower_out(0, Fw::Logic::HIGH);
@@ -328,10 +344,23 @@ void AdcsManager::reportCoilPower(bool powered) {
 
 void AdcsManager::commandCoils(const F32 throttle[AdcsLogic::COIL_COUNT]) {
     for (U32 coil = 0; coil < AdcsLogic::COIL_COUNT; coil++) {
-        if (this->m_coilAvailable[coil]) {
-            const FwIndexType port = static_cast<FwIndexType>(coil);
-            // The driver has already reported the failure
-            this->m_coilAvailable[coil] = (this->coilThrottle_out(port, throttle[coil]) == Drv::I2cStatus::I2C_OK);
+        // An unavailable coil is skipped, except for a zero to a coil that
+        // may still be driving: a failed command can leave the last throttle
+        // in the chip, so the zero is sent until one gets through.
+        const bool zeroing = (throttle[coil] == 0.0F);
+        if (!this->m_coilAvailable[coil] && !(zeroing && this->m_coilMaybeOn[coil])) {
+            continue;
+        }
+        if (!zeroing) {
+            // Even a failed write may have reached the chip
+            this->m_coilMaybeOn[coil] = true;
+        }
+        const FwIndexType port = static_cast<FwIndexType>(coil);
+        // The driver has already reported any failure
+        const bool answered = (this->coilThrottle_out(port, throttle[coil]) == Drv::I2cStatus::I2C_OK);
+        this->m_coilAvailable[coil] = answered;
+        if (answered && zeroing) {
+            this->m_coilMaybeOn[coil] = false;
         }
     }
 }
