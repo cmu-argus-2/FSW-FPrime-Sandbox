@@ -53,3 +53,14 @@
     Adcs.adcsManager.CoilsPowered
     Adcs.adcsManager.CycleTimeUs
   }
+
+  # Memory, for measuring the task. Only AdcsMin turns on the statistics
+  # behind these, so elsewhere this packet never updates and is never sent.
+  packet AdcsMemory id 304 group 2 {
+    Adcs.adcsManager.HeapAllocatedBytes
+    Adcs.adcsManager.HeapFreeBytes
+    Adcs.adcsManager.HeapPeakBytes
+    Adcs.adcsManager.AdcsStackUnusedBytes
+    Adcs.adcsManager.MinTaskStackUnusedBytes
+    Adcs.adcsManager.AllStacksPeakBytes
+  }

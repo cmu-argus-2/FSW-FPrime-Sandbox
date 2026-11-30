@@ -18,3 +18,4 @@ build-fprime-*
 /.vscode/
 .DS_Store
 *.gcov
+__pycache__/

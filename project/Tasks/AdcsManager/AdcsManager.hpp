@@ -120,6 +120,10 @@ class AdcsManager final : public AdcsManagerComponentBase {
     //! the sensors (LOW_POWER), so their channels are left unchanged.
     void publish(bool sensed, const Os::RawTime& runStart);
 
+    //! Publish heap and stack use. Does nothing unless the build turns on
+    //! Zephyr's heap runtime statistics and stack initialization.
+    void publishMemoryStats();
+
     //! Sleep for at least `microseconds`. The Zephyr task delay sleeps whole
     //! milliseconds and truncates, so this rounds up.
     static void sleepAtLeastUs(U32 microseconds);
