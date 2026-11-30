@@ -8,10 +8,11 @@ Usage:
 BUILD_DIR is a Zephyr build cache, e.g. build-fprime-zephyr-EpsAdcsMin. Flash
 (text + data) and static RAM (data + bss), both as CI counts them, are read
 from its zephyr.elf, so no board is needed. The runtime figures come from the
-memory channels after a few minutes of running (HeapPeakBytes,
-AllStacksPeakBytes, and the measuring task's EpsStackUnusedBytes or
-AdcsStackUnusedBytes); pass them to add the heap and to report stack actually
-used instead of reserved.
+memory channels after a few minutes of running. With HeapPeakBytes it reports
+RAM peak = static RAM (reserved stacks included) + heap peak. With
+AllStacksPeakBytes too, and the measuring task's EpsStackUnusedBytes or
+AdcsStackUnusedBytes, it also reports RAM actually touched, which counts the
+stack each thread used instead of its reservation.
 
 The tasks reported follow from the deployment's name: ADCS if it contains
 "Adcs", EPS if it contains "Eps", both for Argus.
@@ -321,19 +322,28 @@ def main():
     print()
 
     # --- Runtime RAM -----------------------------------------------------------
-    used = None
-    if args.heap_peak is not None or args.stacks_peak is not None:
-        print("RAM at runtime (peak):")
-        used = ram_total
-        if args.stacks_peak is not None:
-            used = ram_total - thread_stacks + args.stacks_peak
-            print(row("Static, minus reserved thread stacks", ram_total - thread_stacks, SRAM_BYTES,
-                      f"{thread_stacks:,} B of stacks, every thread"))
-            print(row("+ stack actually used, all threads", args.stacks_peak, SRAM_BYTES, "AllStacksPeakBytes"))
+    # RAM peak = static RAM (which already holds every thread stack at its
+    # reserved size) + heap peak: everything the image has claimed at its
+    # peak, so never below static RAM. "Touched" counts only the stack
+    # actually used instead of the reserved stacks, to show the headroom.
+    peak = None
+    touched = None
+    if args.heap_peak is not None:
+        print("RAM peak (static + heap):")
+        peak = ram_total + args.heap_peak
+        print(row("Static RAM, reserved stacks included", ram_total, SRAM_BYTES))
+        print(row("+ heap peak", args.heap_peak, SRAM_BYTES, "HeapPeakBytes: mostly Base's queues"))
+        print(row("RAM peak", peak, SRAM_BYTES))
+        print()
+    if args.stacks_peak is not None:
+        print("RAM actually touched (stacks at the depth they reached):")
+        touched = ram_total - thread_stacks + args.stacks_peak + (args.heap_peak or 0)
+        print(row("Static, minus reserved thread stacks", ram_total - thread_stacks, SRAM_BYTES,
+                  f"{thread_stacks:,} B of stacks, every thread"))
+        print(row("+ stack actually used, all threads", args.stacks_peak, SRAM_BYTES, "AllStacksPeakBytes"))
         if args.heap_peak is not None:
-            used += args.heap_peak
-            print(row("+ heap peak", args.heap_peak, SRAM_BYTES, "HeapPeakBytes: mostly Base's queues"))
-        print(row("RAM used (peak)", used, SRAM_BYTES))
+            print(row("+ heap peak", args.heap_peak, SRAM_BYTES, "HeapPeakBytes"))
+        print(row("RAM touched", touched, SRAM_BYTES))
         for task, unused in ((EPS, args.eps_stack_unused), (ADCS, args.adcs_stack_unused)):
             if task in tasks and unused is not None:
                 task_used = owners[task] + (slot - unused)
@@ -348,8 +358,14 @@ def main():
     for t in tasks:
         print(f"BENCH,fprime,memory,static_ram,{deployment},{key[t]},{task_static[t]},B,1")
     print(f"BENCH,fprime,memory,static_ram,{deployment},fprime_overhead,{fprime_static},B,1")
-    if used is not None:
-        print(f"BENCH,fprime,memory,ram_peak,{deployment},total,{used},B,1")
+    if peak is not None:
+        print(f"BENCH,fprime,memory,ram_peak,{deployment},total,{peak},B,1")
+        for t in tasks:
+            # A task's share of the heap is not measured, so its peak is its
+            # static RAM
+            print(f"BENCH,fprime,memory,ram_peak,{deployment},{key[t]},{task_static[t]},B,1")
+    if touched is not None:
+        print(f"BENCH,fprime,memory,ram_touched,{deployment},total,{touched},B,1")
 
 
 if __name__ == "__main__":

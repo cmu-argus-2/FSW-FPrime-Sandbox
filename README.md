@@ -27,6 +27,7 @@ project/
     AdcsBench/     Base + Ground + Board + Adcs only
     AdcsMin/       Base + the ADCS task and its drivers only, for measuring ADCS
     EpsAdcsMin/    Base + the EPS and ADCS tasks and their drivers, measured together
+    EpsAdcsMinTuned/ EpsAdcsMin with F´ and Zephyr cut down: the tuned row
 scripts/
   ram_report.py    flash and RAM by owner (tasks, Base, Ground, platform)
 ```
@@ -251,8 +252,9 @@ the coil drivers and COIL_EN), the EPS task (the task, power monitors, fuel gaug
 heaters), F´ overhead and the platform. RAM is split by instance, with each thread's stack
 counted against its owner; flash by type, as one copy of a component's code serves all its
 instances. Static RAM counts every stack at its full reserved size and leaves out the heap,
-where F´ allocates its queues at boot. To get the peak RAM actually used, flash the image
-with the EPS board connected, let it run for a few minutes (rotate the board so the ADCS
+where F´ allocates its queues at boot. To get the RAM peak (static RAM, reserved stacks
+included, plus the heap peak), and the RAM actually touched (stacks at the depth they
+reached instead of their reservation), flash the image with the EPS board connected, let it run for a few minutes (rotate the board so the ADCS
 control cycles run), read the memory channels from the GDS (`HeapPeakBytes`,
 `AllStacksPeakBytes`, `AdcsStackUnusedBytes`), and pass them in:
 
@@ -262,6 +264,14 @@ python3 scripts/ram_report.py build-fprime-zephyr-EpsAdcsMin \
 ```
 
 The `BENCH,...` lines it prints use the same format as the Rust port's `mem.sh`.
+
+`EpsAdcsMinTuned` is the same image with F´ and Zephyr cut to the least they need, for a
+"tuned" row next to `EpsAdcsMin`'s defaults: smaller queues, comms buffers and stacks
+(its own `config/BaseSizes.fpp`, in place of `project/Subtopologies/Base/BaseSizes.fpp`),
+and object names, text logging, `toString()`, port tracing, registration and Zephyr's
+asserts off (`deployment.cmake`, `deployment.conf`). Measure it the same way, with
+`build-fprime-zephyr-EpsAdcsMinTuned`. Report the two side by side rather than one in
+place of the other, and tune the other ports to match if the tuned row is compared.
 
 ## RP2350 configuration notes
 
